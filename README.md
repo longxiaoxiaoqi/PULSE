@@ -1,9 +1,11 @@
-# NOUN
-NOUN · Windows 11 desktop widget for Codex quota, token activity and usage history.
+# PULSE
+PULSE · Windows 11 desktop widget for Codex quota, token activity and usage history.
 
 一个显示 Codex 剩余额度的轻量桌面小组件。使用 C#、Windows Forms 和 GDI+，无需 Electron、WebView 或常驻后台服务。支持简体中文与英文。
 
-## Windows 11 x64 下载 · v1.0.0
+开发版已更名为 PULSE。编译后运行 `build\PULSE.exe`，沿用原 NOUN 设置和用量记录。以下下载及安装说明对应更名前的版本。
+
+## NOUN 历史版 Windows 11 x64 下载 · v1.0.0
 
 [便携版 NOUN.exe · 84.5 KiB](https://github.com/longxiaoxiaoqi/NOUN/raw/refs/heads/main/downloads/v1.0.0/NOUN.exe)　|　[安装版 NOUN-Setup.msi · 64 KiB](https://github.com/longxiaoxiaoqi/NOUN/raw/refs/heads/main/downloads/v1.0.0/NOUN-Setup.msi)　|　[SHA-256 校验值](downloads/v1.0.0/SHA256SUMS.txt)
 
@@ -45,9 +47,11 @@ NOUN · Windows 11 desktop widget for Codex quota, token activity and usage hist
 - 本机统计读取 `CODEX_HOME` 或 `%USERPROFILE%\.codex` 下最近 370 天有改动的 `sessions` 和 `archived_sessions` 中的 JSONL。先扫描，再增量读取。现代日志按响应 ID 去重，旧格式根据累计量去重。过大的单行、缺失日志、历史格式变化与目录权限会影响统计。
 - 账户接口不可用时采用本机日志中最后观察到的额度。悬停的星号提示超过 5 分钟没有更新。显示横线或「待同步」时，先在 Codex 中正常完成一次任务，再检查数据源和更新时间。到点后须等下一次有效观测，程序不会自动填成 100%。
 - 今日小时图、实时 Token 速度和任务消费来自本机。可选用 `account/usage/read` 的账户日汇总绘制周、月及对应热图。此选项默认关闭。账户与本机数字不叠加，账户缺失日期在图中显示为零。服务端返回范围、时区与本地日志可能不同。没有对应日志或账户记录的云端任务和普通 ChatGPT 对话无法单独统计。
-- NOUN 不直接读取登录凭据，不将对话内容写入统计或上传给第三方。官方 CLI 使用已有登录状态访问官方服务。自适应玻璃只采样组件附近一个像素的明暗。设置和额度汇总存放在 `%LOCALAPPDATA%\NOUN`，按 Codex 数据目录区分。多人共用同一目录可能混合历史。首次扫描大量日志可能短时增加内存和 CPU 占用，未保证低于 30 MB。
+- PULSE 不直接读取登录凭据，不将对话内容写入统计或上传给第三方。官方 CLI 使用已有登录状态访问官方服务。发布版的自适应玻璃采样组件附近一个像素的明暗。开发版默认跟随 Windows 应用主题，只有选择「背景自适应」时才在组件下方采样五点明暗。设置和额度汇总存放在 `%LOCALAPPDATA%\NOUN`，按 Codex 数据目录区分。多人共用同一目录可能混合历史。首次扫描大量日志可能短时增加内存和 CPU 占用，未保证低于 30 MB。
 
 ## 人民币估值
+
+**本地开发版（尚未发布）**　展开可同时查看 5 小时剩余估值与今日 Token 等值。在「设置 → 估值 → 主金额」选择常驻显示哪一项。今日等值按本地自然日汇总本机日志中各次响应的 API 等值，再乘当前汇率。没有记录显示横线，当天存在未知模型时显示「未计价」。这个数值不包含其他设备的账户汇总，也不代表实际账单。
 
 金额是帮助判断剩余使用机会的**估算值**，无法提现，也不代表实际扣费、账户余额或到期时会损失的现金。
 

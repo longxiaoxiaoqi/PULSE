@@ -284,23 +284,23 @@ namespace Noun
 
         public static string Percent(Window w, long now) => w.Valid(now) ? w.Left.ToString("0.#") + "%" : "—";
         public static string Money(double? v) => v.HasValue ? "≈¥" + v.Value.ToString("0.00") : "≈¥ —";
-        public static Icon Icon()
+        // Roslyn embeds /win32icon as group 32512. Load the matching DPI frame.
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr LoadImage(IntPtr module, IntPtr name, uint type, int cx, int cy, uint flags);
+
+        public static Icon Icon(int size = 0)
         {
-            using (var b = new Bitmap(32, 32))
-            using (var g = Graphics.FromImage(b))
+            if (size == 0) size = SystemInformation.SmallIconSize.Width;
+            var module = Marshal.GetHINSTANCE(typeof(Draw).Module);
+            IntPtr raw = LoadImage(module, (IntPtr)32512, 1, size, size, 0);
+            if (raw == IntPtr.Zero)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            try
             {
-                Setup(g);
-                Box(g, C(0x172f46), 0, 0, 32, 32, 9);
-                using (var p = new Pen(Color.White, 2.3f))
-                    g.DrawLines(p, new[] { new Point(7, 23), new Point(7, 9), new Point(15, 21), new Point(18, 10), new Point(25, 22), new Point(25, 8) });
-                IntPtr raw = b.GetHicon();
-                using (var ico = System.Drawing.Icon.FromHandle(raw))
-                {
-                    var clone = (Icon)ico.Clone();
-                    DestroyIcon(raw);
-                    return clone;
-                }
+                using (var icon = System.Drawing.Icon.FromHandle(raw))
+                    return (Icon)icon.Clone();
             }
+            finally { DestroyIcon(raw); }
         }
 
         [DllImport("user32.dll")]

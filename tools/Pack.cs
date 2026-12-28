@@ -62,13 +62,13 @@ internal static class Pack
         void S(uint id, string value) => Check(MsiSummaryInfoSetProperty(info, id, 30, 0, IntPtr.Zero, value));
         void I(uint id, int value) => Check(MsiSummaryInfoSetProperty(info, id, 3, value, IntPtr.Zero, null));
         S(2, "Installation Database");
-        S(3, "NOUN");
-        S(4, "NOUN");
+        S(3, "PULSE");
+        S(4, "PULSE");
         S(7, "x64;1033");
         S(9, Guid.NewGuid().ToString("B").ToUpperInvariant());
         I(14, 500);
         I(15, 10);
-        S(18, "NOUN");
+        S(18, "PULSE");
         I(19, 2);
         Check(MsiSummaryInfoPersist(info));
         MsiCloseHandle(info);
@@ -92,19 +92,19 @@ internal static class Pack
 
     static void Main()
     {
-        string path = Path.GetFullPath("NOUN-Setup.msi");
-        Run("makecab.exe", "/D CompressionType=MSZIP NOUN.exe payload.cab");
+        string path = Path.GetFullPath("PULSE-Setup.msi");
+        Run("makecab.exe", "/D CompressionType=MSZIP PULSE.exe payload.cab");
         Check(MsiOpenDatabase(path, (IntPtr)3, out db));
         Summary();
-        Table("Property", "Property|Value", "s72|l0", "Property", "ProductName|NOUN", "ProductVersion|1.0.0", "Manufacturer|NOUN", "ProductLanguage|1033", "ProductCode|{4D718BD2-3499-49F0-AE68-14DF081D68B1}", "UpgradeCode|{81FD0162-BD73-492E-90BC-867DFD3099BB}", "ARPNOMODIFY|1", "ARPCOMMENTS|Desktop quota widget for Windows 11");
-        Table("Directory", "Directory|Directory_Parent|DefaultDir", "s72|S72|l255", "Directory", "TARGETDIR||SourceDir", "LocalAppDataFolder|TARGETDIR|.", "UserPrograms|LocalAppDataFolder|Programs", "NounDir|UserPrograms|NOUN", "ProgramMenuFolder|TARGETDIR|.");
-        Table("Component", "Component|ComponentId|Directory_|Attributes|Condition|KeyPath", "s72|S38|s72|i2|S255|S72", "Component", "App|{C0726163-BBC7-4955-BE01-12185E2BB1CB}|NounDir|260||InstallMarker");
-        Table("Feature", "Feature|Feature_Parent|Title|Description|Display|Level|Directory_|Attributes", "s38|S38|L64|L255|I2|i2|S72|i2", "Feature", "Main||NOUN||1|1|NounDir|0");
+        Table("Property", "Property|Value", "s72|l0", "Property", "ProductName|PULSE", "ProductVersion|1.0.0", "Manufacturer|PULSE", "ProductLanguage|1033", "ProductCode|{B9497D86-852A-4F98-9877-668D50335A50}", "UpgradeCode|{81FD0162-BD73-492E-90BC-867DFD3099BB}", "ARPNOMODIFY|1", "ARPCOMMENTS|Desktop quota widget for Windows 11");
+        Table("Directory", "Directory|Directory_Parent|DefaultDir", "s72|S72|l255", "Directory", "TARGETDIR||SourceDir", "LocalAppDataFolder|TARGETDIR|.", "UserPrograms|LocalAppDataFolder|Programs", "PulseDir|UserPrograms|PULSE", "ProgramMenuFolder|TARGETDIR|.");
+        Table("Component", "Component|ComponentId|Directory_|Attributes|Condition|KeyPath", "s72|S38|s72|i2|S255|S72", "Component", "App|{C8CDEE2C-533D-486B-8713-564A0D48B826}|PulseDir|260||InstallMarker");
+        Table("Feature", "Feature|Feature_Parent|Title|Description|Display|Level|Directory_|Attributes", "s38|S38|L64|L255|I2|i2|S72|i2", "Feature", "Main||PULSE||1|1|PulseDir|0");
         Table("FeatureComponents", "Feature_|Component_", "s38|s72", "Feature_|Component_", "Main|App");
-        Table("File", "File|Component_|FileName|FileSize|Version|Language|Attributes|Sequence", "s72|s72|l255|i4|S72|S20|I2|i2", "File", "NOUN.exe|App|NOUN.exe|" + new FileInfo("NOUN.exe").Length + "|1.0.0.0||16384|1");
+        Table("File", "File|Component_|FileName|FileSize|Version|Language|Attributes|Sequence", "s72|s72|l255|i4|S72|S20|I2|i2", "File", "PULSE.exe|App|PULSE.exe|" + new FileInfo("PULSE.exe").Length + "|1.0.0.0||16384|1");
         Table("Media", "DiskId|LastSequence|DiskPrompt|Cabinet|VolumeLabel|Source", "i2|i2|L64|S255|S32|S72", "DiskId", "1|1||#payload.cab||");
-        Table("Registry", "Registry|Root|Key|Name|Value|Component_", "s72|i2|l255|L255|L0|s72", "Registry", @"InstallMarker|1|Software\NOUN|InstallPath|[NounDir]|App");
-        Table("Shortcut", "Shortcut|Directory_|Name|Component_|Target|Arguments|Description|Hotkey|Icon_|IconIndex|ShowCmd|WkDir", "s72|s72|l128|s72|s72|S255|L255|I2|S72|I2|I2|S72", "Shortcut", "NounLink|ProgramMenuFolder|NOUN|App|[#NOUN.exe]||NOUN Desktop||||1|NounDir");
+        Table("Registry", "Registry|Root|Key|Name|Value|Component_", "s72|i2|l255|L255|L0|s72", "Registry", @"InstallMarker|1|Software\PULSE|InstallPath|[PulseDir]|App");
+        Table("Shortcut", "Shortcut|Directory_|Name|Component_|Target|Arguments|Description|Hotkey|Icon_|IconIndex|ShowCmd|WkDir", "s72|s72|l128|s72|s72|S255|L255|I2|S72|I2|I2|S72", "Shortcut", "PulseLink|ProgramMenuFolder|PULSE|App|[#PULSE.exe]||PULSE Desktop||||1|PulseDir");
         const string fields = "Action|Condition|Sequence", types = "s72|S255|I2";
         Table("InstallUISequence", fields, types, "Action", "CostInitialize||800", "FileCost||900", "CostFinalize||1000", "ExecuteAction||1300");
         Table("InstallExecuteSequence", fields, types, "Action", "CostInitialize||800", "FileCost||900", "CostFinalize||1000", "InstallValidate||1400", "InstallInitialize||1500", "ProcessComponents||1600", "UnpublishFeatures||1800", "RemoveRegistryValues||2600", "RemoveShortcuts||3200", "RemoveFiles||3500", "InstallFiles||4000", "CreateShortcuts||4500", "WriteRegistryValues||5000", "RegisterUser||6000", "RegisterProduct||6100", "PublishFeatures||6300", "PublishProduct||6400", "InstallFinalize||6600");
@@ -137,7 +137,7 @@ internal static class Pack
         var dest = "check-" + Guid.NewGuid().ToString("N");
         Directory.CreateDirectory(dest);
         Run("expand.exe", "verify.cab -F:* -R " + dest);
-        if (!File.ReadAllBytes("NOUN.exe").SequenceEqual(File.ReadAllBytes(Path.Combine(dest, "NOUN.exe"))))
+        if (!File.ReadAllBytes("PULSE.exe").SequenceEqual(File.ReadAllBytes(Path.Combine(dest, "PULSE.exe"))))
             throw new InvalidDataException("MSI payload differs");
         Console.WriteLine("Verified MSI cabinet and payload.");
     }

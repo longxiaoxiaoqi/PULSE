@@ -9,6 +9,7 @@ namespace Noun
 {
     internal sealed class Dashboard : Form
     {
+        readonly Bitmap logo;
         readonly Engine e;
         readonly Action config;
         readonly bool night;
@@ -21,8 +22,11 @@ namespace Noun
             e = engine;
             config = settings;
             night = dark;
-            Text = T("NOUN   用量概览", "NOUN   Usage");
+            Text = T("PULSE   用量概览", "PULSE   Usage");
             Icon = Draw.Icon();
+            using (var large = Draw.Icon(96))
+                logo = large.ToBitmap();
+            Disposed += (s, a) => logo.Dispose();
             DoubleBuffered = true;
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -89,8 +93,8 @@ namespace Noun
                 g.FillRectangle(b, 0, 0, 733, 624);
             void Txt(string s, float x, float y, float w, float h, float size, Color c, bool bold = false, int a = 0) => Draw.Text(g, s, x, y, w, h, size, c, bold, a);
             void Rule(int y) => Box(g, rule, 28, y, 676, 1);
-            g.DrawIcon(Icon, new Rectangle(28, 22, 29, 29));
-            Txt("N O U N", 65, 16, 102, 37, 18, ink, true);
+            g.DrawImage(logo, new Rectangle(28, 22, 29, 29));
+            Txt("P U L S E", 65, 16, 102, 37, 18, ink, true);
             Txt(T("用量概览", "Usage"), 173, 18, 170, 35, 12, muted);
             Box(g, Color.FromArgb(19, ink), 457, 17, 246, 37, 14);
             Box(g, night ? C(0x3a556b) : Color.White, 460 + period * 82, 20, 76, 31, 11);

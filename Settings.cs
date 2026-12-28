@@ -20,7 +20,7 @@ namespace Noun
         {
             p = e.P;
             Before = p.Root;
-            Text = T("NOUN   设置", "NOUN   Settings");
+            Text = T("PULSE   设置", "PULSE   Settings");
             Icon = Draw.Icon();
             Font = new Font("Microsoft YaHei UI", 9);
             AutoScaleDimensions = new SizeF(96, 96);
@@ -138,7 +138,7 @@ namespace Noun
             });
             y += 39;
             LabelAt(T("当前状态   ", "Status   ") + e.RpcStatus + "\r\n" + T("会话文件   ", "Files   ") + e.FileCount + T("    解析或读取错误   ", "    Skipped   ") + e.Errors + T("    未定价记录   ", "    Unpriced   ") + e.UnknownCount + "\r\n" + T("5 小时更新   ", "5h observed   ") + Stamp(e.Data.Five) + "\r\n" + T("周更新   ", "Week observed   ") + Stamp(e.Data.Week) + "\r\n" + e.Stored, 115);
-            LabelAt(T("星号表示额度超过 5 分钟未更新。修改数据目录会重新加载。只选择你信任的官方 codex.exe。", "* Quota age over 5 min. Changing home reloads NOUN. Choose only a trusted official codex.exe."), 57);
+            LabelAt(T("星号表示额度超过 5 分钟未更新。修改数据目录会重新加载。只选择你信任的官方 codex.exe。", "* Quota age over 5 min. Changing home reloads PULSE. Choose only a trusted official codex.exe."), 57);
             ButtonAt(this, T("取消", "Cancel"), 300, 457, 100, Close);
             var ok = ButtonAt(this, T("保存", "Save"), 410, 457, 120, () =>
             {

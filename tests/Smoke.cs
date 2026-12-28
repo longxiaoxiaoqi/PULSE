@@ -27,6 +27,8 @@ namespace Noun
                 Interval = 1000
             })
             {
+                if (form.Text != "PULSE" || form.Icon == null || form.Icon.Width != SystemInformation.SmallIconSize.Width)
+                    throw new InvalidDataException("PULSE window branding or icon size mismatch");
                 TimeSpan cpu = TimeSpan.Zero;
                 int i = 0;
                 timer.Tick += (s, a) =>

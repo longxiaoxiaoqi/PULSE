@@ -9,9 +9,9 @@ using System.Reflection;
 using System.Threading;
 using static Noun.Draw;
 
-[assembly: AssemblyTitle("NOUN")]
-[assembly: AssemblyProduct("NOUN")]
-[assembly: AssemblyDescription("NOUN Desktop for Windows 11")]
+[assembly: AssemblyTitle("PULSE")]
+[assembly: AssemblyProduct("PULSE")]
+[assembly: AssemblyDescription("PULSE Desktop for Windows 11")]
 [assembly: AssemblyVersion("1.0.0.0")]
 namespace Noun
 {
@@ -24,7 +24,7 @@ namespace Noun
             {
                 if (!first)
                 {
-                    MessageBox.Show("NOUN 已在运行。请查看系统托盘。\nNOUN is already running. Check the tray.", "NOUN");
+                    MessageBox.Show("PULSE 已在运行。请查看系统托盘。\nPULSE is already running. Check the tray.", "PULSE");
                     return;
                 }
 
@@ -95,13 +95,13 @@ namespace Noun
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             TopMost = true;
-            Text = "NOUN";
+            Text = "PULSE";
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.Manual;
             Size = new Size(1, 1);
             Icon = logo;
             tray.Icon = logo;
-            tray.Text = "NOUN";
+            tray.Text = "PULSE";
             tray.MouseClick += (s, m) =>
             {
                 if (m.Button == MouseButtons.Left)
@@ -219,7 +219,7 @@ namespace Noun
             }
             catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, "NOUN");
+                MessageBox.Show(ex.Message, "PULSE");
             }
         }
 
@@ -303,7 +303,7 @@ namespace Noun
                 Reload();
             });
             menu.Items.Add(new ToolStripSeparator());
-            Item(T("退出 NOUN", "Quit NOUN"), Close);
+            Item(T("退出 PULSE", "Quit PULSE"), Close);
             tray.ContextMenuStrip = menu;
             old?.Dispose();
             frame.Interval = 30;
@@ -563,7 +563,7 @@ namespace Noun
                 Presented = Win.Present(Handle, image, pos.Location);
             if (forcePaint || ms - lastPaint > 800)
             {
-                tray.Text = "NOUN  ·  5H " + Percent(e.Data.Five, n) + "  /  7D " + Percent(e.Data.Week, n) + "\n" + art.Source();
+                tray.Text = "PULSE  ·  5H " + Percent(e.Data.Five, n) + "  /  7D " + Percent(e.Data.Week, n) + "\n" + art.Source();
                 if (dash != null && !dash.IsDisposed)
                     dash.Invalidate();
             }

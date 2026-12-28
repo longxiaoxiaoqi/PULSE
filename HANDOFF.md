@@ -1,15 +1,20 @@
-# NOUN 开发交接
+# PULSE 开发交接
 
 2026-12-24 · Windows 11 x64 · [公开仓库](https://github.com/longxiaoxiaoqi/NOUN) · [v1.0.0 发布页](https://github.com/longxiaoxiaoqi/NOUN/releases/tag/v1.0.0)
 
 ## 1. 交接状态
 
-现有版本已能独立运行。产品基线是 [2e3267e](https://github.com/longxiaoxiaoqi/NOUN/commit/2e3267e4a756df5c59486bcfe0af88f5b5c16223)，包含发布包与校验文件。应用源码来自 `044f856`。本次交接只整理开发资料，保留程序与历史发布包。
+现有版本已能独立运行。产品基线是 [2e3267e](https://github.com/longxiaoxiaoqi/NOUN/commit/2e3267e4a756df5c59486bcfe0af88f5b5c16223)，包含发布包与校验文件。应用源码来自 `044f856`。开发版已更名为 PULSE，保留 NOUN v1.0.0 的历史发布包。
 
 - **已完成**　托盘常驻、悬停详情、双额度和倒计时、Token 统计、人民币估值、重置统计、日周月图表、52 周热图、可选账户日汇总、中英文和多显示器设置。
 - **开发分支进度（2026-12-24）**　`fix/response-model-pricing` 已修复响应模型识别与计价，详见第 3 节。未发布，版本号和 v1.0.0 下载件保持原样，发布版仍有此问题。
 - **尚未完成实机验证**　真实登录态下的账户同步、MSI 安装与卸载、混合 DPI 多屏切换、不同显卡的玻璃效果。现有文件未签名。
 - **后续候选**　消耗分析面板、任务明细、异常提醒和内存优化。第 6 节说明可用数据和边界。
+
+### PULSE 更名（未发布）
+
+- 窗口、托盘、仪表盘和安装包已更名。assets/PULSE.ico 包含 16 至 256 像素的 10 个尺寸，编译时嵌入程序。保留 %LOCALAPPDATA%\NOUN 数据目录和原互斥锁，避免新旧版本同时写入账本。
+- 本机已通过 129 项回归断言和窗口冒烟测试，已检查仪表盘图标与字标。未安装 MSI。
 
 ### 2026-12-28 · 玻璃组件和 Token 等值（未发布）
 
@@ -31,7 +36,7 @@
 | --- | --- | --- |
 | 编译并跑合成回归 | `.\build.ps1 -Test -PortableOnly` | v1.0.0 为 50 项，本开发分支输出 `PASS: 129`，截图位于 `build/NOUN-test-*/` |
 | 窗口冒烟测试 | `.\build.ps1 -Smoke -PortableOnly` | 临时配置、关闭 RPC，约 9 秒后退出，打印原生窗口、内存和 CPU |
-| 构建和验证安装包 | `.\build.ps1 -Test` | 生成 `build/NOUN.exe` 与 `build/NOUN-Setup.msi`，解包核对内嵌 EXE |
+| 构建和验证安装包 | `.\build.ps1 -Test` | 生成 `build/PULSE.exe` 与 `build/PULSE-Setup.msi`，解包核对内嵌 EXE |
 | 读取真实本机日志做诊断 | `.\build.ps1 -Probe -PortableOnly` | 只读汇总，默认测试不需要这一步 |
 | 检查历史发布件 | `Get-FileHash .\downloads\v1.0.0\NOUN* -Algorithm SHA256` | 与同目录 `SHA256SUMS.txt` 比对 |
 
@@ -110,6 +115,6 @@
 
 ## 7. 之后发版时
 
-同步检查 `App.cs` 程序集版本、`NOUN.manifest`、`Sources.cs` 中的客户端版本和 `tools/Pack.cs` 的 MSI 产品及文件版本。现有 MSI 使用固定产品标识，下一版需先验证升级策略。新包放在新版本目录，重新生成校验值。v1.0.0 的下载链接位于发布说明和仓库首页，指向仓库内的文件。
+同步检查 `App.cs` 程序集版本、`PULSE.manifest`、`Sources.cs` 中的客户端版本和 `tools/Pack.cs` 的 MSI 产品及文件版本。PULSE 的 MSI 已更换产品和组件标识，发布前需验证与旧版的升级和卸载行为。新包放在新版本目录，重新生成校验值。v1.0.0 的下载链接位于发布说明和仓库首页，指向仓库内的文件。
 
 [产品说明](README.md) · [开发指引](AGENTS.md) · [发布文件校验值](downloads/v1.0.0/SHA256SUMS.txt)

@@ -348,7 +348,7 @@ namespace Noun
                     };
                     proc.BeginErrorReadLine();
                     var writer = proc.StandardInput;
-                    writer.WriteLine("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"noun_windows\",\"title\":\"NOUN\",\"version\":\"1.0.0\"}}}");
+                    writer.WriteLine("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"pulse_windows\",\"title\":\"PULSE\",\"version\":\"1.0.0\"}}}");
                     writer.Flush();
                     var watch = Stopwatch.StartNew();
                     PointData quota = null;
