@@ -96,12 +96,12 @@ internal static class Pack
         Run("makecab.exe", "/D CompressionType=MSZIP PULSE.exe payload.cab");
         Check(MsiOpenDatabase(path, (IntPtr)3, out db));
         Summary();
-        Table("Property", "Property|Value", "s72|l0", "Property", "ProductName|PULSE", "ProductVersion|1.0.0", "Manufacturer|PULSE", "ProductLanguage|1033", "ProductCode|{B9497D86-852A-4F98-9877-668D50335A50}", "UpgradeCode|{81FD0162-BD73-492E-90BC-867DFD3099BB}", "ARPNOMODIFY|1", "ARPCOMMENTS|Desktop quota widget for Windows 11");
+        Table("Property", "Property|Value", "s72|l0", "Property", "ProductName|PULSE", "ProductVersion|1.1.0", "Manufacturer|PULSE", "ProductLanguage|1033", "ProductCode|{B9497D86-852A-4F98-9877-668D50335A50}", "UpgradeCode|{81FD0162-BD73-492E-90BC-867DFD3099BB}", "ARPNOMODIFY|1", "ARPCOMMENTS|Desktop quota widget for Windows 11");
         Table("Directory", "Directory|Directory_Parent|DefaultDir", "s72|S72|l255", "Directory", "TARGETDIR||SourceDir", "LocalAppDataFolder|TARGETDIR|.", "UserPrograms|LocalAppDataFolder|Programs", "PulseDir|UserPrograms|PULSE", "ProgramMenuFolder|TARGETDIR|.");
         Table("Component", "Component|ComponentId|Directory_|Attributes|Condition|KeyPath", "s72|S38|s72|i2|S255|S72", "Component", "App|{C8CDEE2C-533D-486B-8713-564A0D48B826}|PulseDir|260||InstallMarker");
         Table("Feature", "Feature|Feature_Parent|Title|Description|Display|Level|Directory_|Attributes", "s38|S38|L64|L255|I2|i2|S72|i2", "Feature", "Main||PULSE||1|1|PulseDir|0");
         Table("FeatureComponents", "Feature_|Component_", "s38|s72", "Feature_|Component_", "Main|App");
-        Table("File", "File|Component_|FileName|FileSize|Version|Language|Attributes|Sequence", "s72|s72|l255|i4|S72|S20|I2|i2", "File", "PULSE.exe|App|PULSE.exe|" + new FileInfo("PULSE.exe").Length + "|1.0.0.0||16384|1");
+        Table("File", "File|Component_|FileName|FileSize|Version|Language|Attributes|Sequence", "s72|s72|l255|i4|S72|S20|I2|i2", "File", "PULSE.exe|App|PULSE.exe|" + new FileInfo("PULSE.exe").Length + "|1.1.0.0||16384|1");
         Table("Media", "DiskId|LastSequence|DiskPrompt|Cabinet|VolumeLabel|Source", "i2|i2|L64|S255|S32|S72", "DiskId", "1|1||#payload.cab||");
         Table("Registry", "Registry|Root|Key|Name|Value|Component_", "s72|i2|l255|L255|L0|s72", "Registry", @"InstallMarker|1|Software\PULSE|InstallPath|[PulseDir]|App");
         Table("Shortcut", "Shortcut|Directory_|Name|Component_|Target|Arguments|Description|Hotkey|Icon_|IconIndex|ShowCmd|WkDir", "s72|s72|l128|s72|s72|S255|L255|I2|S72|I2|I2|S72", "Shortcut", "PulseLink|ProgramMenuFolder|PULSE|App|[#PULSE.exe]||PULSE Desktop||||1|PulseDir");

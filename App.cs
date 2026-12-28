@@ -12,7 +12,7 @@ using static Noun.Draw;
 [assembly: AssemblyTitle("PULSE")]
 [assembly: AssemblyProduct("PULSE")]
 [assembly: AssemblyDescription("PULSE Desktop for Windows 11")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 namespace Noun
 {
     static class App
