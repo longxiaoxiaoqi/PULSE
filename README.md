@@ -5,9 +5,9 @@ PULSE · Windows 11 desktop widget for Codex quota, token activity and usage his
 
 ## Windows 11 x64 下载 · PULSE v1.1.0
 
-[便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/NOUN/raw/v1.1.0/downloads/v1.1.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/NOUN/raw/v1.1.0/downloads/v1.1.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.1.0/SHA256SUMS.txt)
+[便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/PULSE/releases/download/v1.1.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/PULSE/releases/download/v1.1.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.1.0/SHA256SUMS.txt)
 
-[发布说明](https://github.com/longxiaoxiaoqi/NOUN/releases/tag/v1.1.0) · [历史版本 NOUN v1.0.0](https://github.com/longxiaoxiaoqi/NOUN/releases/tag/v1.0.0)
+[发布说明](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.1.0) · [历史版本 NOUN v1.0.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.0.0)
 
 从 NOUN 升级时，先在托盘退出旧程序。PULSE 沿用原设置和用量记录。新版 MSI 不会自动移除旧版，使用过旧版 MSI 的用户可先在 Windows 设置中卸载 NOUN。
 

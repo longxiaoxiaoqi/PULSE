@@ -1,6 +1,6 @@
 # PULSE 开发交接
 
-Windows 11 x64 · [公开仓库](https://github.com/longxiaoxiaoqi/NOUN) · [PULSE v1.1.0 发布页](https://github.com/longxiaoxiaoqi/NOUN/releases/tag/v1.1.0)
+Windows 11 x64 · [公开仓库](https://github.com/longxiaoxiaoqi/PULSE) · [PULSE v1.1.0 发布页](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.1.0)
 
 ## 1. 交接状态
 
@@ -26,7 +26,7 @@ Windows 11 x64 · [公开仓库](https://github.com/longxiaoxiaoqi/NOUN) · [PUL
 
 ## 2. 第一次接手
 
-**在线**　在 Codex 中连接 `longxiaoxiaoqi/NOUN`，基于最新 `main` 建工作分支。已有工作区先查看变更及所在分支。若需还原发布版本，比较 `v1.0.0`，不要覆盖本地改动。
+**在线**　在 Codex 中连接 `longxiaoxiaoqi/PULSE`，基于最新 `main` 建工作分支。已有工作区先查看变更及所在分支。若需还原发布版本，比较 `v1.0.0`，不要覆盖本地改动。
 
 **离线**　解压交接包，打开含 `AGENTS.md` 和 `build.ps1` 的 NOUN 目录。压缩包不含 Git 历史。恢复联网后从原仓库的实际分支承接差异，避免另建无关的提交历史。
 
