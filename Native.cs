@@ -86,13 +86,39 @@ namespace Noun
             return GetDpiForMonitor(MonitorFromPoint(p, 2), 0, out var dpi, out _) == 0 ? dpi / 96f : 1f;
         }
 
-        public static bool Dark(Rectangle zone)
+        public static bool SystemDark(bool fallback)
+        {
+            try
+            {
+                return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is int value && value == 0;
+            }
+            catch (UnauthorizedAccessException) { return fallback; }
+            catch (System.Security.SecurityException) { return fallback; }
+            catch (System.IO.IOException) { return fallback; }
+        }
+
+        internal static bool SelectDark(int mode, bool current, bool systemDark, int brightness)
+        {
+            if (mode == 0) return systemDark;
+            if (mode != 4) return mode == 3;
+            return brightness < 0 ? current : brightness < (current ? 155 : 94);
+        }
+
+        public static int Brightness(Rectangle zone)
         {
             IntPtr dc = GetDC(IntPtr.Zero);
             try
             {
-                uint a = GetPixel(dc, zone.Left + zone.Width / 2, zone.Bottom + 2);
-                return a == 0xffffffff ? (int)Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) == 0 : (a & 255) * .25 + ((a >> 8) & 255) * .65 + ((a >> 16) & 255) * .1 < 119;
+                int[] samples = new int[5];
+                int count = 0;
+                for (int i = 1; i <= 5; i++)
+                {
+                    uint a = GetPixel(dc, zone.Left + zone.Width * i / 6, zone.Bottom + 3);
+                    if (a != 0xffffffff)
+                        samples[count++] = (int)((a & 255) * .25 + ((a >> 8) & 255) * .65 + ((a >> 16) & 255) * .1);
+                }
+                Array.Sort(samples, 0, count);
+                return count < 3 ? -1 : samples[count / 2];
             }
             finally
             {
@@ -124,7 +150,8 @@ namespace Noun
                 var a = new Accent
                 {
                     state = mode == 1 ? 0 : mode == 2 ? 3 : 4,
-                    flags = 2,
+                    // Include the window region in the backdrop clip, even on layered windows.
+                    flags = 0x02 | 0x10,
                     color = dark ? 0x88302114u : 0x75FFF4E8u
                 };
                 Marshal.StructureToPtr(a, ptr, false);

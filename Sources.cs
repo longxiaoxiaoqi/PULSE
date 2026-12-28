@@ -195,6 +195,10 @@ namespace Noun
                 u = p.Obj("usage");
                 if (u == null)
                     return;
+                // The response may use a different model without changing the turn context.
+                string responseModel = p.Str("model");
+                if (!string.IsNullOrWhiteSpace(responseModel))
+                    e.Model = responseModel;
             }
             else if (k == "token_count")
             {

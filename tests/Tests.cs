@@ -16,7 +16,10 @@ namespace Noun
         static void Require(bool ok, string label)
         {
             if (!ok)
+            {
+                Console.Error.WriteLine("FAIL: " + label);
                 throw new Exception(label);
+            }
             count++;
         }
 
@@ -81,6 +84,60 @@ namespace Noun
         }
 
         // A separate test process serves the same newline-delimited protocol over stdin/stdout.
+        static void ResponsePricing(string dir)
+        {
+            string home = Path.Combine(dir, "pricing");
+            string file = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName, "turn.jsonl");
+            var p = new Preferences { Home = home, Fx = 7 };
+            var engine = new Engine(p, true);
+            long now = Json.Now;
+            engine.Data.Five = new Window { Seen = now - 10, End = now + 3600 };
+            engine.Data.Samples.Add(12.5);
+            var reader = new LogReader(home);
+            const string usage = "{\"input_tokens\":1000,\"cached_input_tokens\":500,\"output_tokens\":100,\"total_tokens\":1100}";
+            const string pair = "{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"total_tokens\":1100},\"last_token_usage\":" + usage + "}}";
+            const string response = "{\"response_id\":\"first\",\"model\":\"gpt-6.3-astra\",\"usage\":" + usage + "}";
+            Add(file, now - 5, "turn_context", "{\"model\":\"gpt-6.1-sol\"}");
+            Add(file, now - 5, "event_msg", "{\"type\":\"task_started\",\"turn_id\":\"a\"}");
+            Add(file, now - 4, "token_usage_record", response);
+            Add(file, now - 4, "event_msg", pair);
+            Add(file, now - 4, "token_usage_record", response);
+            Add(file, now - 4, "event_msg", "{\"type\":\"task_complete\"}");
+            foreach (var row in reader.Poll())
+                engine.Accept(row, true);
+            Require(engine.Model == "gpt-6.3-astra", "response model overrides context");
+            Require(engine.Total == 1100 && reader.Poll().Count == 0, "response and paired counter counted once");
+            Require(Math.Abs(engine.LastTask - .0574) < 1e-9, "response task price in CNY");
+            Require(Math.Abs(engine.Data.RunningUsd - .0082) < 1e-9 && Math.Abs(engine.Data.PaidSince - .0082) < 1e-9, "response calibration and prediction");
+
+            Add(file, now - 3, "token_usage_record", "{\"response_id\":\"second\",\"usage\":" + usage + "}");
+            Add(file, now - 2, "token_usage_record", "{\"response_id\":\"third\",\"model\":\"  \",\"usage\":" + usage + "}");
+            var fallback = reader.Poll();
+            Require(fallback.Count == 2 && fallback.All(r => r.Model == "gpt-6.1-sol" && Math.Abs(r.USD - .00205) < 1e-9), "missing and blank models retain context");
+            foreach (var row in fallback)
+                engine.Accept(row, true);
+            Add(file, now - 1, "event_msg", "{\"type\":\"task_started\",\"turn_id\":\"b\"}");
+            Add(file, now - 1, "token_usage_record", "{\"response_id\":\"fourth\",\"model\":\"future-model\",\"usage\":" + usage + "}");
+            Add(file, now, "event_msg", "{\"type\":\"task_complete\"}");
+            foreach (var row in reader.Poll())
+                engine.Accept(row, true);
+            Require(engine.Total == 4400 && engine.UnknownCount == 1 && engine.Model == "future-model", "unknown response keeps name and tokens");
+            Require(engine.LastTask == -1 && Math.Abs(engine.Data.RunningUsd - .0123) < 1e-9, "unknown response has no price");
+
+            Json.Save(engine.Ledger, engine.Data);
+            var restart = new Engine(p);
+            foreach (var row in new LogReader(home).Poll())
+                restart.Accept(row, false);
+            Require(restart.Total == 4400 && restart.UnknownCount == 1 && Math.Abs(restart.Data.RunningUsd - .0123) < 1e-9, "restart rebuilds tokens without rebilling");
+            Require(restart.Data.Samples.SequenceEqual(new[] { 12.5 }), "saved calibration unchanged");
+
+            string legacy = Path.Combine(home, "sessions", "legacy.jsonl");
+            Add(legacy, now, "turn_context", "{\"model\":\"gpt-6.1-sol\"}");
+            Add(legacy, now, "event_msg", pair);
+            var old = reader.Poll().Single();
+            Require(old.Model == "gpt-6.1-sol" && Math.Abs(old.USD - .00205) < 1e-9, "legacy counter uses context");
+        }
+
         static void Serve()
         {
             if (Json.Read(Console.ReadLine()).Str("method") != "initialize")
@@ -182,6 +239,44 @@ namespace Noun
             Require(e.Data.Closed.Count == 0, "rescheduled deadline");
         }
 
+        static void AppearanceAndValue()
+        {
+            Require(!Win.SelectDark(0, true, false, 0) && Win.SelectDark(0, false, true, 255), "system glass ignores wallpaper");
+            Require(!Win.SelectDark(2, true, true, 0) && Win.SelectDark(3, false, false, 255), "fixed glass");
+            Require(Win.SelectDark(4, true, false, 120) && !Win.SelectDark(4, false, true, 120), "adaptive dead band");
+            Require(Win.SelectDark(4, false, false, 40) && !Win.SelectDark(4, true, false, 190), "adaptive contrast");
+            Require(Win.SelectDark(4, true, false, -1), "failed sampling keeps theme");
+            var p = new Preferences { Fx = 7, TokenPrimary = true };
+            var e = new Engine(p, true) { Ready = true };
+            long now = Json.Now;
+            var day = Json.Local(now).Date;
+            Require(!e.PrimaryValue(now).HasValue, "missing daily price");
+            e.Accept(new PointData { At = now, Tokens = 1100, USD = .0082 }, false);
+            e.Accept(new PointData { At = now, Tokens = 1100, USD = .00205 }, true);
+            e.CloudDays[day] = 90000;
+            Require(Math.Abs(e.PrimaryValue(now).Value - .07175) < 1e-8 && !e.Money(now).HasValue, "local token value independent of quota and cloud");
+            p.Fx = 8;
+            Require(Math.Abs(e.TokenValue(day).Value - .082) < 1e-8 && !e.TokenValue(day.AddDays(1)).HasValue, "date and currency");
+            e.Accept(new PointData { At = now, Tokens = 10, Unknown = true }, true);
+            Require(!e.PrimaryValue(now).HasValue && e.Unpriced(day), "no partial daily valuation");
+            var a = new Painter(e);
+            foreach (float scale in new[] { 1f, 1.25f, 1.5f })
+            {
+                float prev = 0;
+                for (int i = 0; i <= 10; i++)
+                {
+                    float u = Painter.Ease(i / 10f);
+                    a.Reveal = u;
+                    a.Hover = u > .5f;
+                    a.Width = 292 + 76 * u;
+                    a.Height = 24 + (Painter.DetailHeight - 24) * u;
+                    using (var frame = a.Frame(scale))
+                        Require(u >= prev && u <= 1 && frame.GetPixel(frame.Width / 2, 4).A > 0, "continuous glass transition");
+                    prev = u;
+                }
+            }
+        }
+
         static void Render(string dir)
         {
             var p = new Preferences();
@@ -232,7 +327,7 @@ namespace Noun
                     g.DrawImageUnscaled(snap, 62, 0);
                 a.Hover = true;
                 a.Width = 368;
-                a.Height = 148;
+                a.Height = Painter.DetailHeight;
                 using (var snap = a.Frame(2.5f))
                     g.DrawImageUnscaled(snap, 40, 146);
                 strip.Save(Path.Combine(dir, "render.png"), ImageFormat.Png);
@@ -273,6 +368,24 @@ namespace Noun
                     a.Height = mode == 2 ? 58 : mode == 3 ? 4 : 24;
                     using (var b = a.Frame(scale))
                         Require(b.Height == Math.Round(a.Height * scale), "size");
+                    using (var region = a.WindowRegion(scale))
+                        Require(region.IsVisible(a.Width * scale / 2, a.Height * scale / 2)
+                            && (mode != 2 || !region.IsVisible(2, 2)), "glass clip keeps center and trims ring corners");
+                }
+
+                p.Style = 0;
+                a.Mini = false;
+                a.Hover = true;
+                a.Width = 368;
+                a.Height = Painter.DetailHeight;
+                using (var region = a.WindowRegion(scale))
+                using (var expanded = a.Frame(scale))
+                {
+                    int y = expanded.Height / 2;
+                    foreach (int x in new[] { (int)(4 * scale), expanded.Width - (int)(4 * scale) })
+                        Require(!region.IsVisible(x, y) && expanded.GetPixel(x, y).A == 0, "clear outside docked glass");
+                    Require(region.IsVisible(12 * scale, y) && region.IsVisible(expanded.Width - 12 * scale, y)
+                        && !region.IsVisible(12 * scale, expanded.Height - 2), "glass follows expanded bottom curve");
                 }
             }
 
@@ -297,6 +410,8 @@ namespace Noun
             Console.WriteLine(dir);
             TestData(dir);
             BoundaryTests(dir);
+            ResponsePricing(dir);
+            AppearanceAndValue();
             Protocol(dir);
             Render(dir);
             Console.WriteLine("PASS: " + count);

@@ -53,6 +53,7 @@ namespace Noun
     {
         public bool AccountDays, English, NoShrink, ShowFull, NoWarn, NoBreath, NoLoss, NoToast, NoParticles, NoWater, NoRoll, NoPulse, Beam, ECG, DisableRpc, HideCost, NoGlint, NoPredict, NoGrow;
         public int Height = 24, Style, Theme, Power = 1, Pricing, Layout, Align = 1;
+        public bool TokenPrimary;
         public string Fields = "0,1,2,3", Monitor = "", Exe = "", Home = "";
         public double Fx = 7, Custom = 100, Month = 140;
         public Dictionary<string, int[]> Places = new Dictionary<string, int[]>();
@@ -195,6 +196,16 @@ namespace Noun
         public long TaskSize, LastToken, LastFinish, LastReset, LastSync, LastEvent;
         public int FileCount, Errors, UnknownCount;
         public long Total, Revision;
+        readonly Dictionary<DateTime, double> dailyUsd = new Dictionary<DateTime, double>();
+        public bool Unpriced(DateTime day) => dailyUsd.TryGetValue(day.Date, out double usd) && double.IsNaN(usd);
+        public double? TokenValue(DateTime day)
+        {
+            if (!Ready || !dailyUsd.TryGetValue(day.Date, out double usd) || double.IsNaN(usd))
+                return null;
+            return usd * P.Fx;
+        }
+
+        public double? PrimaryValue(long now) => P.TokenPrimary ? TokenValue(Json.Local(now)) : Money(now);
         public bool Ready, BusyRead;
         public bool Active => Tasks.Any(v => Json.Now - v.Value.at < 1800);
 
@@ -309,6 +320,8 @@ namespace Noun
                 if (e.Unknown)
                     UnknownCount++;
                 var dt = Json.Local(at);
+                dailyUsd.TryGetValue(dt.Date, out double spent);
+                dailyUsd[dt.Date] = e.Unknown ? double.NaN : spent + e.USD;
                 var key = dt.Date.AddHours(dt.Hour);
                 Hours.TryGetValue(key, out var n);
                 Hours[key] = n + e.Tokens;

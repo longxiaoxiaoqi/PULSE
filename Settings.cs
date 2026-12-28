@@ -35,7 +35,7 @@ namespace Noun
             Combo(T("语言", "Language"), new[] { "简体中文", "English" }, p.English ? 1 : 0, i => p.English = i == 1);
             Combo(T("窗口形态", "Placement"), T("贴顶灵动岛|透明悬浮条|双环悬浮球|贴边隐藏|任务栏浮层|底部卡片", "Top notch|Floating strip|Dual rings|Edge reveal|Taskbar overlay|Bottom card").Split('|'), p.Style, i => p.Style = i);
             Combo(T("常驻高度", "Height"), new[] { "22 px", "24 px", "26 px", "30 px" }, Array.IndexOf(new[] { 22, 24, 26, 30 }, p.Height), i => p.Height = new[] { 22, 24, 26, 30 }[i]);
-            Combo(T("玻璃", "Glass"), T("自适应|透明水晶|浅色磨砂|深色烟熏", "Adaptive|Clear|Frosted|Smoked").Split('|'), p.Theme, i => p.Theme = i);
+            Combo(T("玻璃", "Glass"), T("跟随系统|透明水晶|浅色磨砂|深色烟熏|背景自适应", "System|Clear|Frosted|Smoked|Adaptive").Split('|'), p.Theme, i => p.Theme = i);
             Combo(T("布局", "Layout"), T("纯数字|双圆环|双进度线|预警时优先显示余额", "Numbers|Mini rings|Dual rails|Priority on alert").Split('|'), p.Layout, i => p.Layout = i);
             var screens = Screen.AllScreens;
             Combo(T("显示器", "Monitor"), new[] { T("跟随主屏", "Primary") }.Concat(screens.Select(a => a.DeviceName + "   " + a.Bounds.Width + " × " + a.Bounds.Height)).ToArray(), Array.FindIndex(screens, s => s.DeviceName == p.Monitor) + 1, i => p.Monitor = i <= 0 ? "" : screens[i - 1].DeviceName);
@@ -58,6 +58,7 @@ namespace Noun
             fields.SetBounds(18, y, 345, 290);
             page.Controls.Add(fields);
             string[] keys = T("5 小时估算余额|5 小时重置倒计时|5 小时剩余额度|周剩余额度|周重置倒计时|今日 Token|当前或最近任务 Token|近 10 秒 Token 均速|最近使用模型|任务状态|5 小时额度预计用尽时间", "5h value|5h countdown|5h quota|Weekly quota|Weekly countdown|Today’s tokens|Current or last task|10s tokens/s|Latest model|Task status|Estimated depletion").Split('|');
+            keys[0] = T("主金额（在估值页选择）", "Main value (see Value)");
             int[] selected = p.Keys();
             foreach (var i in selected.Concat(Enumerable.Range(0, keys.Length).Except(selected)))
                 fields.Items.Add(keys[i], selected.Contains(i));
@@ -92,6 +93,7 @@ namespace Noun
             Check(T("临近重置时金额变色", "Color alerts"), !p.NoWarn, v => p.NoWarn = !v);
             Check(T("橙红色预警时轻微呼吸", "Breathe on urgent alerts"), !p.NoBreath, v => p.NoBreath = !v);
             Tab(T("估值", "Value"));
+            Combo(T("主金额", "Main value"), T("5 小时剩余估值|今日本机 Token 等值", "5h remaining|Local tokens today").Split('|'), p.TokenPrimary ? 1 : 0, i => p.TokenPrimary = i == 1);
             Combo(T("估算方式", "Value mode"), T("API 等值 × 历史中位数|订阅月费分摊|自定义满额|最近一次 API 样本", "API / historical median|Monthly subscription|Custom value|Latest API sample").Split('|'), p.Pricing, i => p.Pricing = i);
             Number(T("美元兑人民币", "CNY per USD"), p.Fx, x => p.Fx = x);
             Number(T("自定义满额 ¥", "Custom 5h ¥"), p.Custom, x => p.Custom = x);

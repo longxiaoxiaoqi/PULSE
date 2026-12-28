@@ -15,11 +15,17 @@ namespace Noun
         public float Width, Height, Pop, Amount = 1, Roll = 1, Glint = 1, Pointer = .5f;
         public double? OldValue;
         public double Level = -1;
+        public const int DetailHeight = 168;
+        public float Reveal = -1, BaseHeight = 24;
+        public static float Ease(float x) => x * x * (3 - 2 * x);
+        float Open => Reveal < 0 ? (Hover ? 1 : 0) : Reveal;
         public long Now => Json.Now;
 
         Color Ink => Dark ? C(0xf6fbff) : C(0x102237);
 
         Color Muted => Color.FromArgb(186, Ink);
+        Color FiveColor => Dark ? C(0x85dfd3) : C(0x13766e);
+        Color WeekColor => Dark ? C(0xa2baf0) : C(0x526b9c);
 
         public Painter(Engine model)
         {
@@ -51,7 +57,7 @@ namespace Noun
             switch (k)
             {
                 case 0:
-                    return Money(e.Money(n));
+                    return Money(e.PrimaryValue(n));
                 case 1:
                     return Countdown(w, n);
                 case 2:
@@ -91,6 +97,23 @@ namespace Noun
             return (w.Official ? T("账户", "Account") : T("本机", "Local")) + " " + Json.Local(w.Seen).ToString("HH:mm") + (Now - w.Seen > 300 ? " *" : "");
         }
 
+        GraphicsPath Outline()
+        {
+            float radius = p.Style == 2 && !Hover ? Math.Min(Width, Height) / 2 : Math.Min(18, Height * .5f);
+            return Shape(.35f, .25f, Width - .7f, Height - .75f, radius, p.Style == 0 || Mini);
+        }
+
+        public Region WindowRegion(float scale)
+        {
+            using (var path = Outline())
+            using (var transform = new Matrix())
+            {
+                transform.Scale(scale, scale);
+                path.Transform(transform);
+                return new Region(path);
+            }
+        }
+
         public Bitmap Frame(float scale)
         {
             var b = new Bitmap(Math.Max(1, (int)Math.Round(Width * scale)), Math.Max(1, (int)Math.Round(Height * scale)), PixelFormat.Format32bppPArgb);
@@ -98,16 +121,13 @@ namespace Noun
             {
                 Setup(g);
                 g.ScaleTransform(scale, scale);
-                bool dock = p.Style == 0 || Mini;
                 float w = Width, h = Height;
-                float radius = p.Style == 2 && !Hover ? Math.Min(w, h) / 2 : Math.Min(18, h * .5f);
-                using (var shp = Shape(.35f, .25f, w - .7f, h - .75f, radius, dock))
+                using (var shp = Outline())
                 {
                     g.SetClip(shp);
                     int a = p.Theme == 1 ? 116 : p.Theme == 2 ? 218 : 184;
-                    if (Hover)
-                        a = 221;
-                    using (var brush = new LinearGradientBrush(new RectangleF(0, 0, w, h), Dark ? C(0x192e43, a + 22) : C(0xf7fcff, a + 20), Dark ? C(0x0a1520, a) : C(0xdce9f6, a), 82))
+                    a += (int)((222 - a) * Open);
+                    using (var brush = new LinearGradientBrush(new RectangleF(0, 0, w, h), Dark ? C(0x202936, a + 16) : C(0xfcfdff, a + 18), Dark ? C(0x0e141d, a) : C(0xe9eef4, a), 72))
                         g.FillPath(brush, shp);
                     if (p.Style != 2 || Hover)
                         Liquid(g, w, h);
@@ -145,7 +165,9 @@ namespace Noun
 
                     if (!Mini && h > 12)
                     {
-                        if (p.Style == 2 && !Hover)
+                        if (Open > 0 && Open < 1)
+                            Transition(g, scale, w, h);
+                        else if (p.Style == 2 && !Hover)
                             Ball(g, w, h);
                         else if (Hover && h > 77)
                             Expanded(g, w, h);
@@ -154,7 +176,7 @@ namespace Noun
                     }
 
                     g.ResetClip();
-                    using (var edge = new Pen(C(0xffffff, Dark ? 82 : 190), .8f))
+                    using (var edge = new Pen(C(0xffffff, Dark ? 60 : 136), .8f))
                         g.DrawPath(edge, shp);
                     if (Hover && !p.NoGlint)
                         using (var high = new Pen(C(0xffffff, 140), 1.2f))
@@ -163,6 +185,48 @@ namespace Noun
             }
 
             return b;
+        }
+
+        void Transition(Graphics g, float scale, float w, float h)
+        {
+            // Fade only the content. Keep the glass and the liquid continuous.
+            float alpha = Ease(Clamp((Open - .17) / .73));
+            float small = 1 - Ease(Clamp(Open / .42));
+            using (var layer = new Bitmap((int)Math.Ceiling(w * scale), (int)Math.Ceiling(h * scale), PixelFormat.Format32bppPArgb))
+            using (var fg = Graphics.FromImage(layer))
+            using (var attrs = new ImageAttributes())
+            {
+                Setup(fg);
+                fg.ScaleTransform(scale, scale);
+                void Blend(float opacity)
+                {
+                    fg.Flush();
+                    attrs.SetColorMatrix(new ColorMatrix { Matrix33 = opacity });
+                    var state = g.Save();
+                    g.ResetTransform();
+                    g.DrawImage(layer, new Rectangle(0, 0, layer.Width, layer.Height), 0, 0, layer.Width, layer.Height, GraphicsUnit.Pixel, attrs);
+                    g.Restore(state);
+                }
+                if (small > 0 && BaseHeight > 12)
+                {
+                    if (p.Style == 2)
+                    {
+                        fg.TranslateTransform((w - BaseHeight) / 2, 0);
+                        Ball(fg, BaseHeight, BaseHeight);
+                        fg.ResetTransform();
+                        fg.ScaleTransform(scale, scale);
+                    }
+                    else Compact(fg, w, BaseHeight);
+                    Blend(small);
+                    fg.Clear(Color.Transparent);
+                }
+                if (alpha > 0 && w > 245)
+                {
+                    fg.TranslateTransform(0, -6 * (1 - alpha));
+                    Expanded(fg, w, h);
+                    Blend(alpha);
+                }
+            }
         }
 
         void Liquid(Graphics g, float w, float h)
@@ -198,7 +262,7 @@ namespace Noun
                     path.AddLine(a[32], new PointF(0, h));
                     path.AddLine(0, h, 0, 0);
                     path.CloseFigure();
-                    using (var tint = new LinearGradientBrush(new RectangleF(0, 0, w, h), Dark ? C(0x72bbdb, 62) : C(0x8fcadf, 90), C(0xf3fbff, Dark ? 31 : 88), 80))
+                    using (var tint = new LinearGradientBrush(new RectangleF(0, 0, w, h), Dark ? C(0x62c6ca, 45) : C(0x86caca, 62), C(0xa5c5e8, 18), 68))
                     {
                         if (progress >= .999)
                             g.FillRectangle(tint, 0, 0, w, h);
@@ -208,11 +272,11 @@ namespace Noun
 
                     if (progress < .999 && !Mini)
                     {
-                        using (var pen = new Pen(C(0xffffff, 188), 1.1f))
+                        using (var pen = new Pen(C(0xffffff, (int)(150 - 115 * Open)), 1.1f))
                             g.DrawLines(pen, a);
                         for (int i = 0; i < a.Length; i++)
                             a[i].X = surface(i / 32f, .54f) - 1.7f;
-                        using (var pen = new Pen(C(0x4189a6, 80), .7f))
+                        using (var pen = new Pen(C(0x4189a6, (int)(66 - 50 * Open)), .7f))
                             g.DrawLines(pen, a);
                     }
                 }
@@ -277,26 +341,26 @@ namespace Noun
             return Color.FromArgb(Mix(Ink.R, amber.R), Mix(Ink.G, amber.G), Mix(Ink.B, amber.B));
         }
 
-        void Price(Graphics g, float x, float y, float w, float h, float size)
+        void Price(Graphics g, float x, float y, float w, float h, float size, int align = 1)
         {
-            var value = e.Money(Now);
+            var value = e.PrimaryValue(Now);
             var c = Warning();
-            string s = Money(value);
-            if (!value.HasValue && e.Data.Five.Valid(Now))
+            string s = p.TokenPrimary && e.Unpriced(DateTime.Today) ? T("未计价", "Unpriced") : Money(value);
+            if (!p.TokenPrimary && !value.HasValue && e.Data.Five.Valid(Now))
                 s = T("校准中", "Learning");
             string old = Money(OldValue);
             if (s.Length >= 8) size = Math.Min(size, w / (.68f * s.Length));
             if (p.NoRoll || Roll >= 1 || !value.HasValue || !OldValue.HasValue || old.Length != s.Length || old == s)
             {
-                Text(g, s, x, y, w, h, size, c, true, 1);
+                Text(g, s, x, y, w, h, size, c, true, align);
                 return;
             }
 
             var state = g.Save();
             g.SetClip(new RectangleF(x, y, w, h), CombineMode.Intersect);
             float z = Roll * Roll * (3 - 2 * Roll), dy = OldValue > value ? h : -h;
-            Text(g, old, x, y + z * dy, w, h, size, c, true, 1);
-            Text(g, s, x, y + (z - 1) * dy, w, h, size, c, true, 1);
+            Text(g, old, x, y + z * dy, w, h, size, c, true, align);
+            Text(g, s, x, y + (z - 1) * dy, w, h, size, c, true, align);
             g.Restore(state);
         }
 
@@ -317,6 +381,22 @@ namespace Noun
                     1,
                     2
                 };
+            if (p.Layout == 0 && p.Fields == "0,1,2,3" && w >= 292)
+            {
+                float left = (w - 292) / 2;
+                Price(g, left + 11, 0, 77, h - 2, 14);
+                Text(g, Field(1), left + 87, 0, 57, h - 2, 11, Muted, false, 1);
+                Box(g, Color.FromArgb(42, Ink), left + 149, h / 2 - 6, .9f, 10);
+                for (int i = 0; i < 2; i++)
+                {
+                    float start = left + 157 + i * 61;
+                    Text(g, i == 0 ? "5H" : "7D", start, 0, 20, h - 2, 9.5f, i == 0 ? FiveColor : WeekColor, true, 1);
+                    Text(g, Percent(i == 0 ? e.Data.Five : e.Data.Week, Now), start + 19, 0, 39, h - 2, 12, Ink, true, 1);
+                }
+                if (!e.Ready || !e.Data.Five.Valid(Now) || Now - e.Data.Five.Seen > 300)
+                    Box(g, Muted, left + 277, h / 2 - 3, 3, 3);
+                return;
+            }
             int wanted = keys.Sum(FieldWidth) + (p.Layout == 1 ? 36 : 0);
             float x = (w - wanted) / 2;
             foreach (var i in keys)
@@ -364,26 +444,42 @@ namespace Noun
 
         void Expanded(Graphics g, float w, float h)
         {
-            Price(g, 14, 6, 108, 27, 18);
-            Text(g, T("5 小时估值", "5h estimate"), 123, 7, 97, 25, 11, Muted);
-            Text(g, Source(), w - 159, 7, 142, 25, 10, Muted, false, 2);
+            string quota = T("5 小时剩余估值", "5h remaining");
+            string tokens = T("今日 Token 等值", "Local tokens today");
+            Text(g, p.TokenPrimary ? tokens : quota, 20, 8, 145, 16, 10.5f, Muted);
+            Text(g, p.TokenPrimary ? quota : tokens, w - 164, 8, 144, 16, 10.5f, Muted, false, 2);
+            Price(g, 20, 22, 144, 29, 21, 0);
+            double? other = p.TokenPrimary ? e.Money(Now) : e.TokenValue(DateTime.Today);
+            string secondary = other.HasValue ? Money(other) : "—";
+            if (!other.HasValue && p.TokenPrimary && e.Data.Five.Valid(Now))
+                secondary = T("校准中", "Learning");
+            if (!p.TokenPrimary && e.Unpriced(DateTime.Today))
+                secondary = T("未计价", "Unpriced");
+            Text(g, secondary, w - 164, 23, 144, 28, secondary.Length > 10 ? 13 : 17, Ink, true, 2);
             for (int i = 0; i < 2; i++)
             {
                 var q = i == 0 ? e.Data.Five : e.Data.Week;
-                float y = i * 25 + 38;
-                Text(g, i == 0 ? "5H" : "7D", 20, y, 28, 19, 12, Ink, true);
-                Box(g, Color.FromArgb(44, Ink), 50, y + 8, w - 214, 4);
+                float y = i * 23 + 55;
+                Text(g, i == 0 ? "5H" : "7D", 20, y, 28, 19, 11, Muted, true);
+                float rail = w - 210;
+                Box(g, Color.FromArgb(27, Ink), 51, y + 7, rail, 5);
                 if (q.Valid(Now))
-                    Box(g, Ink, 50, y + 8, (w - 214) * (float)q.Left / 100, 4);
-                Text(g, Percent(q, Now), w - 163, y, 55, 19, 12, Ink, true, 2);
-                Text(g, Countdown(q, Now, true), w - 101, y, 80, 19, 11.5f, Muted, false, 2);
+                    Box(g, i == 0 ? FiveColor : WeekColor, 51, y + 7, rail * (float)q.Left / 100, 5);
+                Text(g, Percent(q, Now), w - 156, y, 54, 19, 12, Ink, true, 2);
+                Text(g, Countdown(q, Now, true), w - 100, y, 80, 19, 11.5f, Muted, false, 2);
             }
 
-            Box(g, Color.FromArgb(42, Ink), 19, 93, w - 38, 1);
-            Text(g, Field(5) + " tokens", 18, 98, 143, 20, 11, Ink, true);
-            Text(g, Field(7) + "   ·   " + Field(9), 155, 98, w - 175, 20, 11, Ink, false, 2);
-            string hint = (!e.Data.Five.Valid(Now) ? T("等待 Codex · 右键检查数据源", "Waiting for Codex · right-click for settings") : Field(8) + "   ·   " + Field(6) + "   ·   " + Field(10));
-            Text(g, hint, 18, 119, w - 34, 20, 10.5f, Muted);
+            Box(g, Color.FromArgb(28, Ink), 21, 103, w - 42, .8f);
+            Text(g, Field(5) + " tokens", 20, 108, 149, 18, 11, Ink, true);
+            Text(g, Field(7), w - 139, 108, 119, 18, 11, Ink, false, 2);
+            Text(g, Field(8), 20, 126, w - 218, 17, 10.5f, Muted);
+            Text(g, Field(6) + "  ·  " + Field(10), w - 198, 126, 178, 17, 10.5f, Muted, false, 2);
+            string source = Source();
+            if (e.Ready && !e.Data.Five.Valid(Now))
+                source += T("  ·  右键检查数据源", "  ·  Right-click to check sources");
+            Text(g, source, 20, 143, w - 105, 16, 10, Muted);
+            Box(g, e.Active ? FiveColor : Color.FromArgb(95, Ink), w - (p.English ? e.Active ? 71 : 48 : e.Active ? 61 : 51), 149, 5, 5);
+            Text(g, Field(9), w - 75, 143, 55, 16, 10, Muted, false, 2);
         }
     }
 }

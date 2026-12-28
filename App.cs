@@ -61,6 +61,8 @@ namespace Noun
         readonly Stopwatch watch = Stopwatch.StartNew();
         Screen screen;
         float scale = 1, zoom;
+        int appliedTheme = -1, themeVotes;
+        (float width, float height, float dpi, int style, bool mini, bool hover) clipKey;
         long lastCheck = -3000, rpcTime = -400000, lastPaint = -3000, lastScan = -3000, lastMotion = -2000, rollTime = -2000, resetTime = -2000, lastTheme = -5000, lastStep;
         int occupancy = 0;
         bool hidden, drag, hold, inside, query, closing, hotkey, forcePaint = true;
@@ -106,6 +108,8 @@ namespace Noun
                     Toggle();
             };
             frame.Tick += (s, a) => Tick();
+            MouseEnter += (s, a) => frame.Interval = 15;
+            MouseLeave += (s, a) => frame.Interval = 15;
             MouseMove += (s, m) =>
             {
                 if (hold && (Math.Abs(Cursor.Position.X - start.X) > 4 || Math.Abs(Cursor.Position.Y - start.Y) > 4) && p.Style != 0 && p.Style != 3 && p.Style != 4)
@@ -488,19 +492,16 @@ namespace Noun
                 entered = ms;
             }
 
-            float goal = inside && ms - entered >= 165 && !hold ? 1 : 0;
+            float goal = inside && ms - entered >= 105 && !hold ? 1 : 0;
             if (hold)
                 goal = zoom;
-            float stride = (float)Math.Min(40, ms - lastStep) / 210;
+            float stride = Math.Min(40, ms - lastStep) / (goal > zoom ? 280f : 225f);
             lastStep = ms;
             bool grow = Math.Abs(zoom - goal) > .001;
             if (grow)
                 zoom = p.NoGrow ? goal : zoom < goal ? Math.Min(1, zoom + stride) : Math.Max(0, zoom - stride);
             bool mini = (occupancy == 1 && !p.NoShrink || p.Style == 3) && zoom == 0;
-            bool open = zoom > .64;
-            float u = zoom * zoom * (3 - 2 * zoom);
-            if (zoom > 0 && zoom < 1 && goal == 1)
-                u += .094f * (float)Math.Sin(Math.PI * zoom) * zoom;
+            float u = Painter.Ease(zoom);
             int baseW = p.Style == 2 ? 58 : Math.Max(p.Layout == 3 ? 202 : 160, art.Desired());
             int baseH = p.Style == 2 ? 58 : p.Style == 5 ? Math.Max(p.Height, 36) : p.Height;
             if (occupancy == 1 && !p.NoShrink || p.Style == 3)
@@ -510,24 +511,30 @@ namespace Noun
             }
 
             art.Mini = mini;
-            art.Hover = open;
+            art.Hover = u > .5f;
+            art.Reveal = u;
+            art.BaseHeight = baseH;
             art.Width = Math.Min(screen.Bounds.Width / scale, baseW + (Math.Max(368, baseW) - baseW) * u);
-            art.Height = baseH + (148 - baseH) * u;
+            art.Height = baseH + (Painter.DetailHeight - baseH) * u;
             var pos = Place((int)Math.Round(art.Width * scale), (int)Math.Round(art.Height * scale));
             bool changed = Bounds != pos;
             if (ms - lastTheme >= 3000)
             {
                 lastTheme = ms;
-                bool night = p.Theme == 3 || p.Theme == 0 && Win.Dark(pos);
-                if (art.Dark != night || forcePaint)
+                int brightness = p.Theme == 4 && zoom == 0 && !inside ? Win.Brightness(pos) : -1;
+                bool night = Win.SelectDark(p.Theme, art.Dark, p.Theme == 0 && Win.SystemDark(art.Dark), brightness);
+                if (night == art.Dark) themeVotes = 0;
+                if (appliedTheme != p.Theme || night != art.Dark && (p.Theme != 4 || ++themeVotes >= 2))
                 {
+                    themeVotes = 0;
+                    appliedTheme = p.Theme;
                     art.Dark = night;
                     Win.Frost(Handle, night, p.Theme);
                     forcePaint = true;
                 }
             }
 
-            double? val = e.Money(n);
+            double? val = e.PrimaryValue(n);
             double level = e.Data.Five.Valid(n) ? e.Data.Five.Left / 100 : -1;
             if (val != lastValue || target != level)
             {
@@ -546,11 +553,12 @@ namespace Noun
             art.Level = initial + (target - initial) * f * f * (3 - 2 * f);
             bool animate = grow || f < 1 || art.Pop > 0 || art.Glint < 1;
             bool breathing = !p.NoBreath && e.Alert(n) > 1;
-            frame.Interval = animate ? 22 : breathing ? 90 : inside ? 80 : 180;
+            frame.Interval = animate || inside && zoom == 0 ? 15 : breathing ? 48 : inside ? 60 : 160;
             if (!animate && !forcePaint && !changed && ms - lastPaint < (breathing ? 85 : 940))
                 return;
             if (changed)
                 Bounds = pos;
+            UpdateGlassRegion();
             using (var image = art.Frame(scale))
                 Presented = Win.Present(Handle, image, pos.Location);
             if (forcePaint || ms - lastPaint > 800)
@@ -562,6 +570,16 @@ namespace Noun
 
             lastPaint = ms;
             forcePaint = false;
+        }
+
+        void UpdateGlassRegion()
+        {
+            // Windows applies the backdrop to the whole HWND, including transparent pixels.
+            var key = (art.Width, art.Height, scale, p.Style, art.Mini, art.Hover);
+            if (clipKey.Equals(key))
+                return;
+            Region = art.WindowRegion(scale);
+            clipKey = key;
         }
     }
 }
