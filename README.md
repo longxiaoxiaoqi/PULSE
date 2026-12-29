@@ -3,6 +3,12 @@ PULSE · Windows 11 desktop widget for Codex quota, token activity and usage his
 
 一个显示 Codex 剩余额度的轻量桌面小组件。使用 C#、Windows Forms 和 GDI+，无需 Electron、WebView 或常驻后台服务。支持简体中文与英文。
 
+<p align="center">
+  <img src="assets/first-launch.gif" width="720" alt="PULSE 首次启动演示：点击开始使用，水晶球欢迎窗收起到屏幕顶部，悬停展开额度与用量详情">
+</p>
+
+<p align="center"><sub>首次启动 · 点击「开始使用」收起欢迎窗，悬停在额度条上查看详情。图中为示例数据。</sub></p>
+
 ## Windows 11 x64 下载 · PULSE v1.2.0
 
 [便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/PULSE/releases/download/v1.2.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/PULSE/releases/download/v1.2.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.2.0/SHA256SUMS.txt)
