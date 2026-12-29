@@ -53,7 +53,9 @@ namespace Noun
     {
         public bool AccountDays, English, NoShrink, ShowFull, NoWarn, NoBreath, NoLoss, NoToast, NoParticles, NoWater, NoRoll, NoPulse, Beam, ECG, DisableRpc, HideCost, NoGlint, NoPredict, NoGrow;
         public int Height = 24, Style, Theme, Power = 1, Pricing, Layout, Align = 1;
-        public bool TokenPrimary;
+        public bool TokenPrimary, HideTimeMarker;
+        public string CueMode;
+        public string AnimationMode() => CueMode ?? CuePicker.RandomMode;
         public string Fields = "0,1,2,3", Monitor = "", Exe = "", Home = "";
         public double Fx = 7, Custom = 100, Month = 140;
         public Dictionary<string, int[]> Places = new Dictionary<string, int[]>();
@@ -93,8 +95,17 @@ namespace Noun
     public class State
     {
         public Window Five = new Window(), Week = new Window();
+        public bool WeeklyOnly;
+        public string Plan = "", LastModel = "";
+        public Window MainWindow() => WeeklyOnly ? Week : Five;
+        public int PeriodHours() => WeeklyOnly ? 168 : 5;
+        public Dictionary<string, double[]> WeeklyClosed = new Dictionary<string, double[]>();
+        public Dictionary<string, double[]> History() => WeeklyOnly ? WeeklyClosed : Closed;
         public Dictionary<string, double[]> Closed = new Dictionary<string, double[]>();
         public List<double> Samples = new List<double>();
+        public List<string> SampleModels = new List<string>();
+        public Dictionary<string, double> ModelSpend = new Dictionary<string, double>();
+        public long CalibrationEnd;
         public double RunningUsd, PaidSince;
         public long BaselineEnd, LastPricedAt;
         public double Baseline = -1;
@@ -105,6 +116,9 @@ namespace Noun
         public long At, Tokens;
         public double USD;
         public Window Short, Long;
+        public string Plan = "";
+        public bool SingleWeek;
+        public string AccountKey = "";
         public Dictionary<DateTime, long> Days;
         public string Model, Task;
         public bool Unknown, Start, Finish;
@@ -115,6 +129,7 @@ namespace Noun
             string bucket = q.Str("limit_id") + q.Str("limitId");
             if (bucket != "" && bucket != "codex")
                 return;
+            Plan = (q.Str("planType") + q.Str("plan_type")).Trim().ToLowerInvariant();
             foreach (string key in new[]
             {
                 "primary",
@@ -127,6 +142,10 @@ namespace Noun
                 if (span == 10080)
                     Long = window;
             }
+            // A malformed or unrecognised second window is not evidence of a weekly-only plan.
+            SingleWeek = Long != null && Short == null &&
+                (!q.TryGetValue("primary", out var first) || first == null ||
+                 !q.TryGetValue("secondary", out var second) || second == null);
         }
     }
 
@@ -216,7 +235,7 @@ namespace Noun
                 switch (P.Pricing)
                 {
                     case 1:
-                        return P.Month * 5 / 720;
+                        return P.Month * Data.PeriodHours() / 720;
                     case 2:
                         return P.Custom;
                     case 3:
@@ -224,30 +243,103 @@ namespace Noun
                     default:
                         if (Data.Samples.Count == 0)
                             return null;
-                        var a = Data.Samples.OrderBy(x => x).ToList();
-                        return (a[(a.Count - 1) / 2] + a[a.Count / 2]) * .5 * P.Fx;
+                        return WeightedCapacity() * P.Fx;
                 }
             }
         }
 
+        const int SampleLimit = 25, DriftSeconds = 300;
+
+        double WeightedCapacity()
+        {
+            var s = Data;
+            // Keep legacy ledgers on their original median until the next sample.
+            string model = accountKey.Length == 0 ? Model : s.LastModel;
+            bool tagged = s.SampleModels.Count == s.Samples.Count;
+            var values = new (double usd, double weight)[s.Samples.Count];
+            double total = 0;
+            for (int i = 0; i < values.Length; i++)
+            {
+                double weight = tagged ? Math.Pow(.5, (values.Length - 1 - i) / 5d) : 1;
+                if (tagged && !string.IsNullOrEmpty(model) && s.SampleModels[i] == model)
+                    weight *= 3;
+                values[i] = (s.Samples[i], weight);
+                total += weight;
+            }
+            Array.Sort(values, (a, b) => a.usd.CompareTo(b.usd));
+            double sum = 0;
+            for (int i = 0; i < values.Length - 1; i++)
+            {
+                sum += values[i].weight;
+                if (sum == total / 2)
+                    return (values[i].usd + values[i + 1].usd) / 2;
+                if (sum > total / 2)
+                    return values[i].usd;
+            }
+            return values[values.Length - 1].usd;
+        }
+
+        void Calibrate(Window w)
+        {
+            var s = Data;
+            // Compare to a fixed anchor so repeated small corrections cannot accumulate.
+            if (s.CalibrationEnd == 0)
+                s.CalibrationEnd = s.BaselineEnd;
+            bool reset = s.Baseline < 0 || Math.Abs(s.CalibrationEnd - w.End) > DriftSeconds;
+            if (reset)
+                s.CalibrationEnd = w.End;
+            else
+            {
+                double delta = w.Used - s.Baseline;
+                if (delta < 3)
+                    return;
+                double sample = 100 * s.RunningUsd / delta;
+                if (sample > 0 && sample < 100000)
+                {
+                    if (s.SampleModels.Count != s.Samples.Count)
+                        s.SampleModels = Enumerable.Repeat("", s.Samples.Count).ToList();
+                    var top = s.ModelSpend.OrderByDescending(pair => pair.Value).FirstOrDefault();
+                    s.SampleModels.Add(top.Key ?? "");
+                    s.Samples.Add(sample);
+                    if (s.Samples.Count > SampleLimit)
+                    {
+                        s.Samples.RemoveAt(0);
+                        s.SampleModels.RemoveAt(0);
+                    }
+                }
+            }
+            s.Baseline = w.Used;
+            s.BaselineEnd = w.End;
+            s.RunningUsd = 0;
+            s.ModelSpend.Clear();
+        }
+
         public double? Money(long now)
         {
-            var w = Data.Five;
-            if (!w.Valid(now) || !Capacity.HasValue)
+            var w = Data.MainWindow();
+            var capacity = Capacity;
+            if (!w.Valid(now) || !capacity.HasValue)
                 return null;
-            return Math.Max(0, Capacity.Value * w.Left * .01 - (P.NoPredict || P.Pricing == 1 || P.Pricing == 2 ? 0 : Data.PaidSince * P.Fx));
+            return Math.Max(0, capacity.Value * w.Left * .01 - (P.NoPredict || P.Pricing == 1 || P.Pricing == 2 ? 0 : Data.PaidSince * P.Fx));
         }
 
         public int Alert(long now)
         {
-            var w = Data.Five;
+            var w = Data.MainWindow();
             if (P.NoWarn || !w.Valid(now))
                 return 0;
             long seconds = w.End - now;
             return seconds <= 600 && w.Left > 5 ? 3 : seconds <= 1800 && w.Left > 15 ? 2 : seconds <= 3600 && w.Left > 30 ? 1 : 0;
         }
 
-        public string Ledger => Path.Combine(Preferences.Dir, "windows-" + Hash(P.Root) + ".json");
+        readonly Dictionary<string, State> accounts = new Dictionary<string, State>();
+        string accountKey = "";
+        // In-memory only. Never restore a pending debit from an old process or another account.
+        string interruptedAccount = "";
+        bool managed;
+        readonly State localView = new State();
+        public string Ledger => Path.Combine(Preferences.Dir, "windows-" + Hash(P.Root)
+            + (accountKey.Length == 0 ? "" : "-" + accountKey) + ".json");
 
         static string Hash(string s)
         {
@@ -255,16 +347,58 @@ namespace Noun
                 return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(s.ToLowerInvariant())), 0, 8).Replace("-", "");
         }
 
-        readonly long priorPriced;
-        public Engine(Preferences p, bool fresh = false)
+        long priorPriced, priorSeen;
+        public Engine(Preferences p, bool fresh = false, bool trackAccounts = false)
         {
             P = p;
-            Data = fresh ? new State() : Json.Load<State>(Ledger);
+            managed = trackAccounts && !p.DisableRpc;
+            Data = managed ? localView : fresh ? new State() : Json.Load<State>(Ledger);
             priorPriced = Data.LastPricedAt;
+            priorSeen = Data.MainWindow().Seen;
+        }
+
+        public void SetAccountMode(bool enabled)
+        {
+            if (managed == enabled) return;
+            managed = enabled;
+            SelectAccount("", true);
+        }
+
+        public bool SelectAccount(string key, bool force = false)
+        {
+            if (!force && accountKey == key) return false;
+            if (key.Length != 0 && (key.Length != 64 || !key.All(Uri.IsHexDigit)))
+                throw new ArgumentException("Invalid account key");
+            bool resume = managed && !force && key.Length != 0 && key == interruptedAccount;
+            interruptedAccount = managed && !force && key.Length == 0 ? accountKey : "";
+            accountKey = key;
+            if (!managed)
+                Data = Json.Load<State>(Ledger);
+            else if (key.Length == 0)
+                Data = localView;
+            else
+            {
+                if (!accounts.TryGetValue(key, out var state))
+                    accounts[key] = state = Json.Load<State>(Ledger);
+                Data = state;
+                // Unconfirmed local spending across a switch cannot be attributed safely.
+                Data.Baseline = -1;
+                Data.CalibrationEnd = Data.BaselineEnd = Data.LastPricedAt = 0;
+                Data.ModelSpend.Clear();
+                Data.RunningUsd = 0;
+                if (!resume) Data.PaidSince = 0;
+            }
+            priorPriced = Data.LastPricedAt;
+            priorSeen = Data.MainWindow().Seen;
+            CloudDays.Clear();
+            LastSync = LastReset = 0;
+            Revision++;
+            return true;
         }
 
         public void Persist()
         {
+            if (managed && accountKey.Length == 0) return;
             try
             {
                 Json.Save(Ledger, Data);
@@ -283,7 +417,7 @@ namespace Noun
             double sum = 0;
             loss = 0;
             bool known = true;
-            foreach (var row in Data.Closed)
+            foreach (var row in Data.History())
             {
                 if (!long.TryParse(row.Key, out long end) || end < a || end >= b)
                     continue;
@@ -311,8 +445,39 @@ namespace Noun
 
         public void Accept(PointData e, bool live)
         {
+            // Only a verified RPC observation may close a calibration segment.
+            // Session logs carry no trustworthy account identity.
+            bool localOnly = managed && accountKey.Length != 0 && e.AccountKey.Length == 0;
+            if (managed && e.AccountKey.Length != 0) SelectAccount(e.AccountKey);
             var s = Data;
             long at = e.At;
+            var latest = s.Five.Seen > s.Week.Seen ? s.Five : s.Week;
+            var observed = e.Short ?? e.Long;
+            bool current = !localOnly && observed != null && (at > latest.Seen ||
+                (at == latest.Seen && live && (observed.Official || !latest.Official)));
+            if (current)
+            {
+                bool changedPlan = e.Plan.Length > 0 && s.Plan.Length > 0 && s.Plan != e.Plan;
+                // A partial local record must not displace a still-valid short window.
+                bool weekly = e.Short == null && (s.WeeklyOnly ||
+                    e.SingleWeek && (observed.Official || changedPlan || !s.Five.Valid(at)));
+                if (changedPlan || weekly != s.WeeklyOnly)
+                {
+                    // Never settle an old subscription as a reset or reuse its calibration.
+                    s.Five = new Window();
+                    s.Week = new Window();
+                    s.WeeklyOnly = weekly;
+                    s.Samples.Clear();
+                    s.SampleModels.Clear();
+                    s.ModelSpend.Clear();
+                    s.RunningUsd = s.PaidSince = 0;
+                    s.BaselineEnd = s.CalibrationEnd = 0;
+                    s.Baseline = -1;
+                    LastReset = 0;
+                }
+                if (e.Plan.Length > 0) s.Plan = e.Plan;
+            }
+            var old = s.MainWindow();
             if (e.Start && e.Task != null)
                 Tasks[e.Task] = (at, 0, 0, false);
             if (e.Tokens > 0)
@@ -347,10 +512,17 @@ namespace Noun
                     LatestCost = e.USD;
                 }
 
-                if (at > s.Five.Seen && s.Five.End > at && (live || at > priorPriced))
+                bool attributable = managed ? live && accountKey.Length != 0 : live || at > Math.Max(priorPriced, priorSeen);
+                if (attributable && at >= old.Seen && old.End > at)
                 {
                     s.RunningUsd += e.USD;
-                    s.PaidSince += e.USD;
+                    if (e.USD > 0 && !string.IsNullOrEmpty(e.Model))
+                    {
+                        s.ModelSpend.TryGetValue(e.Model, out double amount);
+                        s.ModelSpend[e.Model] = amount + e.USD;
+                    }
+                    if (at > old.Seen)
+                        s.PaidSince += e.USD;
                     s.LastPricedAt = at;
                 }
             }
@@ -365,17 +537,31 @@ namespace Noun
                 }
             }
 
-            if (e.Long != null && (at > s.Week.Seen || at == s.Week.Seen && (e.Long.Official || !s.Week.Official)))
-                s.Week = e.Long;
-            var w = e.Short;
-            if (w != null && (live || at > s.Five.Seen) && at >= s.Five.Seen && (at > s.Five.Seen || w.Official || !s.Five.Official))
+            if (localOnly)
             {
-                var old = s.Five;
+                if (e.Short != null && at >= localView.Five.Seen)
+                {
+                    localView.Five = e.Short;
+                    localView.WeeklyOnly = false;
+                }
+                if (e.Long != null && at >= localView.Week.Seen)
+                {
+                    localView.Week = e.Long;
+                    if (e.SingleWeek && !localView.Five.Valid(at)) localView.WeeklyOnly = true;
+                }
+                Revision++;
+                return;
+            }
+            if (!s.WeeklyOnly && e.Long != null && (at > s.Week.Seen || at == s.Week.Seen && (e.Long.Official || !s.Week.Official)))
+                s.Week = e.Long;
+            var w = s.WeeklyOnly ? e.Long : e.Short;
+            if (w != null && (live || at > old.Seen) && at >= old.Seen && (at > old.Seen || w.Official || !old.Official))
+            {
                 bool changed = old.End != w.End;
                 if (changed && old.Seen > 0 && at >= old.End && w.End > old.End)
                 {
-                    if (!P.NoLoss && !s.Closed.ContainsKey(old.End.ToString()) && old.End > old.Seen && old.End - old.Seen <= 18000)
-                        s.Closed[old.End.ToString()] = new[]
+                    if (!P.NoLoss && !s.History().ContainsKey(old.End.ToString()) && old.End > old.Seen && old.End - old.Seen <= s.PeriodHours() * 3600)
+                        s.History()[old.End.ToString()] = new[]
                         {
                             old.Used,
                             Capacity.HasValue ? old.Left * .01 * Capacity.Value : -1d,
@@ -385,28 +571,19 @@ namespace Noun
                         LastReset = at;
                 }
 
-                if (changed || s.Baseline < 0 || s.BaselineEnd != w.End || w.Used < old.Used)
+                if (w.Valid(at) && (!managed || accountKey.Length != 0))
                 {
-                    s.Baseline = w.Used;
-                    s.BaselineEnd = w.End;
-                    s.RunningUsd = 0;
-                }
-                else if (w.Used - s.Baseline >= 3 && s.RunningUsd > 0)
-                {
-                    double sample = 100 * s.RunningUsd / (w.Used - s.Baseline);
-                    if (sample > 0 && sample < 100000)
-                    {
-                        s.Samples.Add(sample);
-                        if (s.Samples.Count > 25)
-                            s.Samples.RemoveAt(0);
-                    }
-
-                    s.Baseline = w.Used;
-                    s.RunningUsd = 0;
+                    if (managed && s.ModelSpend.Count > 0)
+                        s.LastModel = s.ModelSpend.OrderByDescending(pair => pair.Value).First().Key;
+                    Calibrate(w);
                 }
 
-                s.PaidSince = 0;
-                s.Five = w;
+                // An identical account snapshot (including after a brief outage) does not
+                // confirm that the server has reflected the intervening local spend.
+                if (!managed || changed || w.Used != old.Used || !old.Valid(at))
+                    s.PaidSince = 0;
+                if (s.WeeklyOnly) s.Week = w;
+                else s.Five = w;
             }
 
             Revision++;

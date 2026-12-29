@@ -28,6 +28,41 @@ namespace Noun
             File.AppendAllText(file, "{\"timestamp\":\"" + Json.Local(at).ToUniversalTime().ToString("O") + "\",\"type\":\"" + type + "\",\"payload\":" + obj + "}\n", new UTF8Encoding(false));
         }
 
+        static void QuotaTiming()
+        {
+            var data = new State();
+            var timer = new QuotaSchedule();
+            Require(timer.Start(0, 100, false, data), "initial query");
+            Require(!timer.Start(29999, 129, true, data) && timer.Start(30000, 130, true, data), "active interval");
+            Require(!timer.Start(329999, 429, false, data) && timer.Start(330000, 430, false, data), "idle interval");
+            timer.Observe(new PointData { Finish = true, At = 400 }, 431);
+            Require(!timer.Start(341000, 441, false, data), "ignore replayed finish");
+            timer.Observe(new PointData { Finish = true, At = 441 }, 441);
+            Require(timer.Start(341000, 441, false, data), "finish after activity stops");
+            timer.Observe(new PointData { Finish = true, At = 442 }, 442);
+            timer.Observe(new PointData { Finish = true, At = 443 }, 443);
+            Require(!timer.Start(350999, 450, false, data) && timer.Start(351000, 451, false, data)
+                && !timer.Start(361000, 461, false, data), "coalesce tasks while querying");
+            timer.Refresh();
+            Require(timer.Start(361001, 461, false, data), "resume");
+            data.Five = new Window { Seen = 460, End = 462 };
+            data.Week = new Window { Seen = 460, End = 490 };
+            Require(timer.Start(362000, 462, false, data), "five-hour reset");
+            Require(!timer.Start(376999, 476, false, data) && timer.Start(377000, 477, false, data), "one delayed reset retry");
+            Require(timer.Start(390000, 490, false, data), "weekly reset");
+            data.Week.End = 999;
+            Require(!timer.Start(405000, 505, false, data), "fresh windows cancel retry");
+            var engine = new Engine(new Preferences { English = true }, true) { Ready = true };
+            long n = Json.Now;
+            engine.Data.Five = new Window { Seen = n - 301, End = n + 600, Official = true };
+            engine.Data.Week = new Window { Seen = n, End = n + 600 };
+            var painter = new Painter(engine);
+            Require(painter.Source() == "5H Account " + Json.Local(n - 301).ToString("HH:mm") + "*"
+                && painter.Source(true) == "7D Local " + Json.Local(n).ToString("HH:mm"), "independent source timestamps");
+            engine.Data.Week.End = n;
+            Require(painter.Source(true) == "7D Pending sync", "weekly pending");
+        }
+
         static void TestData(string dir)
         {
             var p = new Preferences
@@ -97,6 +132,37 @@ namespace Noun
             const string usage = "{\"input_tokens\":1000,\"cached_input_tokens\":500,\"output_tokens\":100,\"total_tokens\":1100}";
             const string pair = "{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"total_tokens\":1100},\"last_token_usage\":" + usage + "}}";
             const string response = "{\"response_id\":\"first\",\"model\":\"gpt-6.3-astra\",\"usage\":" + usage + "}";
+            foreach (var scenario in new[] { "reverse","split","missing","empty","zero","legacy","distinct","turn","later","different-id","same-id" })
+            {
+                var folder = Path.Combine(dir, "mixed-"+scenario);
+                var path = Path.Combine(Directory.CreateDirectory(Path.Combine(folder,"sessions")).FullName,"log.jsonl");
+                var log = new LogReader(folder);
+                var m = new Engine(new Preferences { Home=folder },true) { Ready=true };
+                void Read() { foreach (var row in log.Poll()) m.Accept(row,true); }
+                Add(path,now-11,"turn_context",scenario=="reverse" ? "{\"model\":\"gpt-6.1-sol\"}" : "{\"model\":\"gpt-6.3-astra\"}");
+                if (scenario=="missing" || scenario=="legacy") Add(path,now,"token_usage_record","{\"response_id\":\"first\"}");
+                if (scenario=="empty") Add(path,now,"token_usage_record","{\"response_id\":\"first\",\"usage\":{}}");
+                if (scenario=="zero") Add(path,now,"token_usage_record","{\"response_id\":\"first\",\"usage\":{\"total_tokens\":0}}");
+                bool counter = scenario!="missing" && scenario!="empty" && scenario!="zero";
+                string id = scenario=="different-id" ? "\"response_id\":\"other\"," :
+                    scenario=="same-id" ? "\"response_id\":\"first\"," : "";
+                if (counter) Add(path,scenario=="later" || scenario=="same-id" ? now-10 : now,"event_msg",
+                    pair.Insert(1,id+"\"rate_limits\":{\"primary\":{\"window_minutes\":300,\"used_percent\":35,\"resets_at\":"+(now+3600)+"}},"));
+                if (scenario=="split") Read();
+                if (scenario=="turn") Add(path,now,"event_msg","{\"type\":\"task_started\",\"turn_id\":\"next\"}");
+                if (scenario!="legacy")
+                {
+                    Add(path,now,"token_usage_record",response);
+                    Add(path,now,"token_usage_record",response);
+                    if (scenario=="distinct") Add(path,now,"token_usage_record",response.Replace("first","second"));
+                }
+                Read();
+                long expected = scenario=="distinct" || scenario=="turn" || scenario=="later" || scenario=="different-id" ? 2200 : 1100;
+                Require(m.Total==expected && log.Poll().Count==0 && log.Errors==0,scenario+" token dedup");
+                Require(Math.Abs(m.Hours.Keys.Select(h=>h.Date).Distinct().Sum(day=>m.TokenValue(day).Value)-.0574*expected/1100)<1e-8,scenario+" value");
+                if (counter) Require(m.Data.Five.Used==35,scenario+" quota retained");
+                Require(new LogReader(folder).Poll().Sum(r=>r.Tokens)==expected,scenario+" replay");
+            }
             Add(file, now - 5, "turn_context", "{\"model\":\"gpt-6.1-sol\"}");
             Add(file, now - 5, "event_msg", "{\"type\":\"task_started\",\"turn_id\":\"a\"}");
             Add(file, now - 4, "token_usage_record", response);
@@ -145,9 +211,18 @@ namespace Noun
             Console.WriteLine("{\"id\":1,\"result\":{}}");
             if (Json.Read(Console.ReadLine()).Str("method") != "initialized")
                 return;
-            if (Json.Read(Console.ReadLine()).Str("method") != "account/rateLimits/read")
-                return;
             string mode = Path.GetFileName(Environment.GetEnvironmentVariable("CODEX_HOME"));
+            void Identity(int id, string email)
+            {
+                var read = Json.Read(Console.ReadLine());
+                if (read.Str("method") != "account/read" || read.Obj("params").Str("refreshToken") != "False") return;
+                Console.WriteLine(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
+                    id, result = new { account = new { type = "chatgpt", email, planType = "plus", workspaceName = "example" } }
+                }));
+            }
+            Console.WriteLine(@"{""method"":""account/updated"",""params"":{}}");
+            Identity(4, mode == "missing" ? null : "a@example.test");
+            if (Json.Read(Console.ReadLine()).Str("method") != "account/rateLimits/read") return;
             if (mode == "timeout")
             {
                 Thread.Sleep(6000);
@@ -161,6 +236,8 @@ namespace Noun
             }
 
             Console.WriteLine("{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"windowDurationMins\":300,\"usedPercent\":43,\"resetsAt\":2000000000}}}}");
+            if (mode == "missing") return;
+            Identity(5, mode == "switch" ? "b@example.test" : "a@example.test");
             string line = Console.ReadLine();
             if (line == null || Json.Read(line).Str("method") != "account/usage/read")
                 return;
@@ -173,12 +250,37 @@ namespace Noun
             Console.WriteLine("{\"id\":3,\"result\":{\"dailyUsageBuckets\":[{\"startDate\":\"2026-12-12\",\"tokens\":303},{\"startDate\":\"not-a-date\",\"tokens\":100}]}}");
         }
 
+        static void WelcomeTests(string dir)
+        {
+            var p = new Preferences();
+            p.Places["screen"] = new[]{-12,5};
+            Json.Save(Preferences.FileName,p);
+            Require(!Welcome.Completed, "first start without welcome marker");
+            foreach (bool en in new[]{false,true})
+            using (var welcome = new Welcome(new Preferences { English=en }))
+            {
+                using (var frame = welcome.Frame(1,-1,out var origin))
+                {
+                    frame.Save(Path.Combine(dir,en?"welcome-en.png":"welcome-zh.png"));
+                    Require(frame.Width > 300 && frame.Height > 180, "welcome fits display");
+                }
+                welcome.Destination = new Rectangle(-920,0,292,24);
+                using (var end = welcome.Frame(2,1.21,out var dest))
+                    Require(dest == welcome.Destination.Location && end.Size == welcome.Destination.Size, "welcome flight target");
+            }
+            Require(!Welcome.Completed, "dismissing guide does not acknowledge it");
+            Welcome.Complete();
+            Require(Welcome.Completed && Json.Load<Preferences>(Preferences.FileName).Places["screen"][0] == -12, "welcome completion independent of existing preferences");
+        }
+
         static void Protocol(string dir)
         {
             string exe = Process.GetCurrentProcess().MainModule.FileName;
             PointData Query(string mode, bool days = true) => Rpc.Query(exe, Path.Combine(dir, mode), days, mode == "timeout" ? 500 : 4000).GetAwaiter().GetResult();
             var ok = Query("normal");
             Require(ok?.Short?.Left == 57 && ok.Short.Official, "account read");
+            Require(ok.AccountKey.Length == 64 && Query("switch") == null, "reject mid-query account change");
+            Require(Query("missing").AccountKey == "", "unidentified quota has no ledger");
             Require(ok.Days.Count == 1 && ok.Days[new DateTime(2026, 12, 12)] == 303, "daily report");
             Require(Query("legacy")?.Short?.Left == 57, "unsupported daily report");
             Require(Query("normal", false).Days == null, "daily report opt-in");
@@ -187,9 +289,234 @@ namespace Noun
             Require(Query("timeout") == null && clock.ElapsedMilliseconds < 3500, "timeout");
         }
 
+        static void ExhaustionEvents()
+        {
+            var cue = new ExhaustionCue();
+            string mode = "Drop";
+            var state = new State();
+            long now = Json.Now, end = now + 3600;
+            void Feed(double used, bool live = true, int age = 0)
+            {
+                var w = new Window { Seen = now - age, End = end, Used = used };
+                var row = new PointData { At = w.Seen };
+                if (state.WeeklyOnly) row.Long = state.Week = w;
+                else row.Short = state.Five = w;
+                cue.Observe(row, state, live, now, 100, mode);
+            }
+            Feed(100);
+            Require(!cue.Active, "initial zero is silent");
+            state.Plan = "plus";
+            Feed(99);
+            Feed(100);
+            Require(!cue.Active, "initial zero cannot replay after correction");
+            end++;
+            state.Plan = "";
+            Feed(98);
+            state.Plan = "plus";
+            Feed(100);
+            Require(cue.Active, "plan resolved at zero still triggers within the same period");
+            end++;
+            Feed(97);
+            state.Plan = "pro";
+            Feed(100);
+            Require(!cue.Active, "real plan change does not trigger across plans");
+            Feed(90, false);
+            Feed(100, false);
+            Require(!cue.Active, "history is silent");
+            end++;
+            Feed(99.99);
+            cue.Observe(new PointData { At = now, Short = new Window { Used = 100 } }, state, true, now, 0, mode);
+            Require(!cue.Active, "rounded zero and unaccepted rows are silent");
+            Feed(100);
+            Require(cue.Active && cue.Kind == CueKind.Drop, "live short-window exhaustion starts drop");
+            Feed(100);
+            Require(cue.Active, "duplicate does not interrupt cue");
+            cue.Advance(now, 100 + CueArt.Duration(cue.Kind));
+            Require(!cue.Active, "cue expires by elapsed time");
+            Feed(97);
+            Feed(100);
+            Require(!cue.Active, "same-window correction cannot replay cue");
+            end++;
+            Feed(100);
+            Require(!cue.Active, "new window starts silently");
+            Feed(92);
+            state.WeeklyOnly = true;
+            Feed(100);
+            Require(!cue.Active, "no cross-period exhaustion");
+            end++;
+            Feed(98);
+            Feed(100, true, 20);
+            Require(!cue.Active, "late observation is silent");
+            mode = "Tired";
+            end++;
+            Feed(98);
+            Feed(100);
+            Require(cue.Active && cue.Kind == CueKind.Tired, "weekly-only exhaustion starts second cue");
+            cue.Reset();
+            state = new State { WeeklyOnly = true };
+            end--;
+            Feed(100);
+            Require(!cue.Active, "switch cancels and resets baseline");
+            mode = "Heartbeat";
+            end++;
+            Feed(70);
+            Feed(100);
+            Require(cue.Active && cue.Kind == CueKind.Heartbeat, "third cue on independent account");
+            cue.Advance(end, 101);
+            Require(!cue.Active, "reset deadline stops cue");
+            end = now;
+            Feed(98);
+            Feed(100);
+            Require(!cue.Active, "expired observation is silent");
+            for (int i=0; i<CueArt.Sequence.Length; i++)
+            {
+                mode = CueArt.Sequence[i].ToString();
+                end = now + 5000 + i;
+                Feed(90);
+                Feed(100);
+                Require(cue.Active && cue.Kind == CueArt.Sequence[i], "locked animation");
+                cue.Advance(now,100+CueArt.Duration(cue.Kind));
+                Require(!cue.Active,"individual cue duration");
+            }
+            mode = CuePicker.Off;
+            end++;
+            Feed(90); Feed(100);
+            Require(!cue.Active, "off suppresses automatic animation");
+            cue.Preview(CueKind.Ghost, 101);
+            Feed(100);
+            Require(cue.Previewing && cue.Kind == CueKind.Ghost, "manual preview independent of off");
+            cue.Cancel();
+            mode = CuePicker.RandomMode;
+            Feed(90); Feed(100);
+            Require(!cue.Active,"enabling cannot replay old exhaustion");
+            end++;
+            Feed(90);
+            cue.Preview(null, 100);
+            Feed(92);
+            Require(cue.Previewing, "sync does not cancel preview");
+            Feed(100);
+            Require(cue.Active && !cue.Previewing,"live exhaustion takes precedence");
+            mode = "Drop";
+            end++;
+            Feed(93); Feed(100);
+            Require(cue.Layout(true,false,now,100)==0,"exhaustion starts at strip size");
+            Require(cue.Layout(true,false,now,220)==.5f,"half-open compact frame");
+            Require(cue.Layout(true,false,now,340)==1 && cue.Active,"full size before playback");
+            Require(cue.Layout(true,false,now,2839)==1 && cue.Active,"opening does not shorten animation");
+            Require(cue.Layout(true,false,now,2840)==1 && !cue.Active,"close only after full playback");
+            Require(cue.Layout(true,false,now,2945)==.5f && cue.Layout(true,false,now,3050)==0,"return to strip");
+            Feed(100);
+            Require(!cue.Active,"same observation cannot reopen strip");
+            cue.Preview(CueKind.Fish,100);
+            Require(cue.Layout(true,true,now,100)==1,"disabled growth still plays");
+            cue.Cancel();
+            Require(cue.Layout(true,true,now,110)==0,"instant return on cancellation");
+            cue.Preview(CueKind.Ghost,100);
+            cue.Layout(true,false,now,100);
+            Require(cue.Layout(false,false,now,200)==1 && cue.Active,"leave fullscreen during opening");
+            Require(cue.Layout(false,false,now,3400)==0 && !cue.Active,"normal layout after leaving fullscreen");
+            end++;
+            Feed(87); Feed(100);
+            cue.Layout(true,false,now,100);
+            cue.Layout(true,false,now,160);
+            cue.Layout(true,false,end,190);
+            Require(!cue.Active && cue.Layout(true,false,end,420)==0,"deadline during expansion cancels and returns");
+            var picker = new CuePicker(new Random(43));
+            Require(new Preferences().AnimationMode()=="Random" &&
+                new Preferences { NoParticles=true }.AnimationMode()=="Random", "random cues independent of particle preference");
+            var picks = Enumerable.Range(0,10000).Select(i => picker.Pick("Random")).ToArray();
+            Require(!picks.Zip(picks.Skip(1),(a,b)=>a==b).Any(v=>v), "random never repeats");
+            Require(picks.Distinct().Count()==10 && CuePicker.Mode("invalid")=="Random","random reaches every animation");
+            Require(Enumerable.Range(0,100).GroupBy(CuePicker.Group).Select(g=>g.Count()).SequenceEqual(new[]{50,30,17,3}), "ticket weights");
+            foreach (bool english in new[]{false,true})
+            {
+                var prefs = new Preferences { English=english };
+                CueKind? choice = null;
+                using (var root = CueMenu.Create(prefs,m=>prefs.CueMode=m,k=>choice=k,()=>true))
+                {
+                    var items = root.DropDownItems;
+                    Require(((ToolStripMenuItem)items["Random"]).Checked,"random default");
+                    var locked = (ToolStripMenuItem)items["Fixed"];
+                    var preview = (ToolStripMenuItem)items["Preview"];
+                    foreach(var kind in CuePicker.Order)
+                    {
+                        locked.DropDownItems[kind.ToString()].PerformClick();
+                        Require(prefs.CueMode==kind.ToString() && locked.Checked,"lock menu");
+                        items["Off"].PerformClick();
+                        preview.DropDownItems[kind.ToString()].PerformClick();
+                        Require(choice==kind && prefs.CueMode=="Off" && !locked.Checked,"preview keeps off");
+                    }
+                    items["Random"].PerformClick();
+                    Require(prefs.CueMode=="Random", "restore random mode");
+                }
+            }
+            foreach (CueKind kind in Enum.GetValues(typeof(CueKind)))
+            {
+                foreach (float scale in new[] { 1f, 950f/780f, 1.25f, 1.5f })
+                using (var frame = new Bitmap((int)(292*scale), (int)(110*scale)))
+                using (var g = Graphics.FromImage(frame))
+                {
+                    Draw.Setup(g);
+                    g.ScaleTransform(scale, scale);
+                    for (int k = 0; k <= 101; k++)
+                    {
+                        // First sub-frame after the closing eyelid starts moving.
+                        float t = k == 0 ? .13001f : (k-1) / 100f;
+                        g.Clear(Color.Transparent);
+                        var clip = g.Save();
+                        g.SetClip(new RectangleF(0,0,292,24));
+                        CueArt.Inside(g, kind, t, 292, 24, "02:36:15");
+                        g.Restore(clip);
+                        var saved = g.Save();
+                        g.TranslateTransform(146,24);
+                        CueArt.Outside(g, kind, t);
+                        g.Restore(saved);
+                        if (k == 41)
+                        {
+                            bool below = Enumerable.Range(25, 80).Any(y =>
+                                Enumerable.Range(78,136).Any(x => frame.GetPixel((int)(x*scale), (int)(y*scale)).A > 0));
+                            Require(below == CueArt.Extends(kind), "correct overlay for " + kind);
+                            Require(frame.GetPixel((int)(146*scale), (int)(22*scale)).A > 0, "visible cue inside");
+                        }
+                    }
+                    Require(frame.GetPixel((int)(146*scale), (int)(12*scale)).A == 0, "cue clears at end");
+                }
+            }
+        }
+
+        static void StripEvents()
+        {
+            long now = Json.Now, end = now + 3600;
+            var motion = new StripActivity();
+            void Observe(double used, long ms, bool live = true, int age = 0)
+            {
+                var item = new PointData { At = now - age, Short = new Window { Used = used, Seen = now - age, End = end } };
+                motion.Observe(item, item.Short, live, now, ms);
+            }
+            Observe(10, 0, false);
+            Observe(12, 1, false);
+            Observe(12, 2);
+            Require(motion.Debit(2) == 0, "history and unchanged sync stay quiet");
+            Observe(13, 10);
+            Require(motion.Debit(10) == 1 && motion.Debit(1360) == 0, "one quota pulse ends");
+            Observe(11, 1400);
+            Observe(13, 1410);
+            Observe(14, 1420, true, 60);
+            Require(motion.Debit(1420) == 0, "correction and stale replay stay quiet");
+            Observe(15, 1430);
+            Require(motion.Debit(1430) == 1, "new high triggers pulse");
+            end += 18000;
+            Observe(20, 1440);
+            Require(motion.Debit(1440) == 0, "reset cancels old debit without retriggering");
+            var local = new PointData { Tokens = 50, At = now };
+            motion.Observe(local, null, false, now, 1500);
+            Require(motion.LastTokenMs < 0, "local history stays quiet");
+            motion.Observe(local, null, true, now, 1600);
+            Require(motion.LastTokenMs == 1600 && motion.Debit(1600) == 0, "local activity distinct from quota");
+        }
+
         static void BoundaryTests(string dir)
         {
-            Preferences.Dir = dir;
             var p = new Preferences
             {
                 Home = dir
@@ -213,6 +540,48 @@ namespace Noun
             Require(e.Alert(now + 3000) == 0, "strict 5%");
             w.Used = 94;
             Require(e.Alert(now + 3000) == 3, "10 minutes");
+            using (var strip = new Painter(e) { Mini = true, Width = Painter.StripWidth, Height = Painter.StripHeight, BaseHeight = Painter.StripHeight, Level = .6 })
+            {
+                e.Data.Five = new Window { Seen = now, Used = 40 };
+                Color Sample(int seconds)
+                {
+                    e.Data.Five.End = Json.Now + seconds;
+                    using (var frame = strip.Frame(1)) return frame.GetPixel(40, 2);
+                }
+                var normal = Sample(4000);
+                foreach (float factor in new[] { 1f, 1.25f, 1.5f })
+                {
+                    strip.Pop = strip.Debit = 0;
+                    int x = (int)(105 * factor), y = (int)(3.5 * factor);
+                    using (var idle = strip.Frame(factor))
+                    {
+                        Require(idle.Height == Math.Round(7 * factor) && idle.Width == Math.Round(210 * factor), "strip dimensions");
+                        strip.Pop = .5f;
+                        using (var local = strip.Frame(factor))
+                            Require(local.GetPixel(x, y).B > idle.GetPixel(x, y).B + 60, "local token light");
+                        strip.Debit = .82f;
+                        using (var debit = strip.Frame(factor))
+                            Require(debit.GetPixel((int)(21 * factor), y).G > idle.GetPixel((int)(21 * factor), y).G, "confirmed quota beat");
+                        p.NoPulse = true;
+                        using (var quiet = strip.Frame(factor))
+                            Require(quiet.GetPixel(x, y) == idle.GetPixel(x, y), "strip respects disabled pulse");
+                        p.NoPulse = false;
+                    }
+                }
+                strip.Pop = strip.Debit = 0;
+                var amber = Sample(3500);
+                var orange = Sample(1200);
+                var red = Sample(500);
+                Require(normal.G > normal.R && amber.R > amber.G && amber.G > Sample(1900).G, "strip amber fade");
+                Require(orange.R > orange.G && orange.G > orange.B + 20 && red.R > red.G + 50 && Math.Abs(red.G - red.B) < 20, "strip orange and red");
+                p.NoBreath = true;
+                Require(Sample(500).R > Sample(500).G + 100, "strip steady red");
+                p.NoBreath = false;
+                p.NoWarn = true;
+                Require(Sample(500) == normal, "strip warnings disabled");
+                p.NoWarn = false;
+                e.Data.Five = w;
+            }
             e.Data.Samples.Add(8);
             var use = new PointData
             {
@@ -239,15 +608,85 @@ namespace Noun
             Require(e.Data.Closed.Count == 0, "rescheduled deadline");
         }
 
+        static void Calibration(string dir)
+        {
+            var p = new Preferences { Home = Path.Combine(dir, "calibration"), Fx = 1 };
+            var e = new Engine(p, true);
+            long now = Json.Now, end = now + 3600;
+            void Observe(int t, int drift, int used)
+            {
+                var w = new Window { Seen = now + t, End = end + drift, Used = used };
+                e.Accept(new PointData { At = w.Seen, Short = w }, true);
+            }
+            PointData Spend(int t, string model, double usd)
+            {
+                var row = new PointData { At = now + t, Tokens = 1, Model = model, USD = usd };
+                e.Accept(row, true);
+                return row;
+            }
+
+            File.WriteAllText(e.Ledger, "{\"Samples\":[10,20]}");
+            e = new Engine(p);
+            Require(e.Capacity == 15, "untagged ledger retains median");
+            Observe(0, 0, 10);
+            var first = Spend(0, "A", .75);
+            e.Persist();
+            e = new Engine(p);
+            e.Accept(first, false);
+            Require(e.Data.RunningUsd == .75 && e.Data.PaidSince == 0, "same second replay counted once without predebit");
+            Observe(1, 128, 12);
+            Observe(2, -3, 11);
+            Spend(3, "B", .15);
+            Observe(4, 300, 13);
+            Require(e.Data.SampleModels.SequenceEqual(new[] { "", "", "A" }) &&
+                Math.Abs(e.Data.Samples.Last() - 30) < 1e-8, "drift, rollback and largest spend across restart");
+            Require(e.Capacity == 20, "recent weighted median");
+            Spend(5, "A", .3);
+            Require(Math.Abs(e.Capacity.Value - 30) < 1e-8, "matching model gets extra weight");
+            Observe(6, 301, 16);
+            Require(e.Data.Samples.Count == 3 && e.Data.RunningUsd == 0 && e.Data.ModelSpend.Count == 0,
+                "drift bounded by first deadline");
+            Observe(7, 301, 19);
+            Require(e.Data.Baseline == 19 && e.Data.Samples.Count == 3, "no synthetic zero price sample");
+            for (int i = 0; i < 26; i++)
+            {
+                Spend(8 + i * 2, i % 2 == 0 ? "A" : "B", .03 * (i + 1));
+                Observe(9 + i * 2, 301, 22 + i * 3);
+            }
+            e.Persist();
+            var saved = new Engine(p);
+            Require(saved.Data.Samples.Count == 25 && saved.Data.SampleModels.Count == 25 &&
+                saved.Data.Samples.First() == 2 && saved.Data.SampleModels.First() == "B", "paired history capped and saved");
+            p.Pricing = 3;
+            Require(Math.Abs(saved.Capacity.Value - 26) < 1e-8, "latest price mode unchanged");
+        }
+
         static void AppearanceAndValue()
         {
-            Require(!Win.SelectDark(0, true, false, 0) && Win.SelectDark(0, false, true, 255), "system glass ignores wallpaper");
-            Require(!Win.SelectDark(2, true, true, 0) && Win.SelectDark(3, false, false, 255), "fixed glass");
-            Require(Win.SelectDark(4, true, false, 120) && !Win.SelectDark(4, false, true, 120), "adaptive dead band");
-            Require(Win.SelectDark(4, false, false, 40) && !Win.SelectDark(4, true, false, 190), "adaptive contrast");
-            Require(Win.SelectDark(4, true, false, -1), "failed sampling keeps theme");
+            var screen = new Rectangle(-1920, 0, 1920, 1080);
+            var rect = new Win.RECT { l = -1920, t = 0, r = 0, b = 1080 };
+            Require(Win.CoversBounds(screen, rect, false), "borderless fullscreen collapses");
+            rect.b -= 40;
+            Require(!Win.CoversBounds(screen, rect, false), "ordinary window stays visible");
+            Require(Win.CoversBounds(screen, rect, true), "maximized window collapses");
             var p = new Preferences { Fx = 7, TokenPrimary = true };
             var e = new Engine(p, true) { Ready = true };
+            using (var glass = new Painter(e) { Width = 292, Height = 24 })
+            {
+                using (var compact = glass.Frame(1.25f))
+                {
+                    int alpha = compact.GetPixel(18, 4).A;
+                    Require(alpha >= 62 && alpha <= 80, "compact glass E opacity");
+                }
+                glass.Width = 368;
+                glass.Height = Painter.DetailHeight;
+                glass.Hover = true;
+                using (var details = glass.Frame(1.25f))
+                {
+                    int alpha = details.GetPixel(225, 52).A;
+                    Require(alpha >= 81 && alpha <= 99, "expanded glass E opacity");
+                }
+            }
             long now = Json.Now;
             var day = Json.Local(now).Date;
             Require(!e.PrimaryValue(now).HasValue, "missing daily price");
@@ -255,7 +694,13 @@ namespace Noun
             e.Accept(new PointData { At = now, Tokens = 1100, USD = .00205 }, true);
             e.CloudDays[day] = 90000;
             Require(Math.Abs(e.PrimaryValue(now).Value - .07175) < 1e-8 && !e.Money(now).HasValue, "local token value independent of quota and cloud");
+            Require(Draw.Money(p, 70) == "≈¥70.00", "Chinese yuan");
+            p.English = true;
+            Require(Draw.Money(p, 70) == "≈$10.00" && Draw.Money(p, null) == "≈$ —", "US dollars and missing price");
+            Require(Draw.Money(p, 3.5, "−") == "−$0.50", "task receipt in dollars");
             p.Fx = 8;
+            Require(Draw.Money(p, 80) == "≈$10.00" && Draw.Money(p, e.PrimaryValue(now)) == "≈$0.01", "saved exchange rate and daily USD");
+            p.English = false;
             Require(Math.Abs(e.TokenValue(day).Value - .082) < 1e-8 && !e.TokenValue(day.AddDays(1)).HasValue, "date and currency");
             e.Accept(new PointData { At = now, Tokens = 10, Unknown = true }, true);
             Require(!e.PrimaryValue(now).HasValue && e.Unpriced(day), "no partial daily valuation");
@@ -275,6 +720,371 @@ namespace Noun
                     prev = u;
                 }
             }
+        }
+
+        static void TodayTotals()
+        {
+            var p = new Preferences { AccountDays = true };
+            var e = new Engine(p, true);
+            var today = new DateTime(2026, 12, 29);
+            var yesterday = today.AddDays(-1);
+            e.Hours[yesterday] = 27818306;
+            e.Hours[today.AddHours(9)] = 24730691;
+            e.Hours[today.AddHours(18)] = 22861456;
+            e.CloudDays[yesterday] = 24643020;
+            e.CloudDays[today] = 24730691;
+            var days = Dashboard.DailyTotals(e, today, out bool account, out bool local);
+            Require(account && local && days[today] == 47592147 && days.Values.Sum() == 72235167, "lagging account uses local today without adding");
+            Require(days[yesterday] == 24643020 && e.CloudDays[today] == 24730691, "history and raw account unchanged");
+            days = Dashboard.DailyTotals(e, today.AddDays(1), out account, out local);
+            Require(days[today] == 24730691, "rollover returns previous day to account totals");
+            e.CloudDays[today] = 47592147;
+            days = Dashboard.DailyTotals(e, today, out account, out local);
+            Require(!local && days[today] == 47592147, "tie prefers account");
+            e.CloudDays[today] = 51000000;
+            days = Dashboard.DailyTotals(e, today, out account, out local);
+            Require(!local && days[today] == 51000000, "larger account wins");
+            e.CloudDays.Remove(today);
+            days = Dashboard.DailyTotals(e, today, out account, out local);
+            Require(local && days[today] == 47592147 && !e.CloudDays.ContainsKey(today), "missing today uses local display copy");
+            p.AccountDays = false;
+            days = Dashboard.DailyTotals(e, today, out account, out local);
+            Require(!account && local && days[yesterday] == 27818306, "account disabled keeps local history");
+        }
+
+        static void AnnualActivity()
+        {
+            var p = new Preferences { AccountDays = true };
+            var e = new Engine(p, true) { Ready = true };
+            var today = DateTime.Today;
+            for (int i = 0; i < 38; i++) e.Hours[today.AddDays(-i)] = 500;
+            for (int i = 0; i < 125; i++) e.CloudDays[today.AddDays(-i)] = 9000;
+            using (var d = new Dashboard(e))
+            {
+                d.ClientSize = new Size(732, 622);
+                Bitmap RenderTab(int period)
+                {
+                    d.SelectPeriod(period);
+                    var bmp = new Bitmap(732, 622);
+                    d.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                    return bmp;
+                }
+                bool Same(Bitmap a, Bitmap b, int y, int height)
+                {
+                    var region = new Rectangle(24, y, 684, height);
+                    using (var x = a.Clone(region, a.PixelFormat))
+                    using (var z = b.Clone(region, b.PixelFormat))
+                    using (var left = new MemoryStream())
+                    using (var right = new MemoryStream())
+                    {
+                        x.Save(left, ImageFormat.Bmp);
+                        z.Save(right, ImageFormat.Bmp);
+                        return left.ToArray().SequenceEqual(right.ToArray());
+                    }
+                }
+                int Active(Bitmap b)
+                {
+                    int count = 0;
+                    for (int i = 0; i < 364; i++)
+                        if (b.GetPixel(33 + i / 7 * 13, 458 + i % 7 * 13).R < 220) count++;
+                    return count;
+                }
+                using (var day = RenderTab(0))
+                using (var week = RenderTab(1))
+                using (var month = RenderTab(2))
+                {
+                    Require(Active(day) == 125 && Same(day, week, 400, 173) && Same(day, month, 400, 173),
+                        "identical annual account heatmap across tabs");
+                    e.Hours[today] = 47592147;
+                    using (var mixedDay = RenderTab(0))
+                    using (var mixedWeek = RenderTab(1))
+                    using (var mixedMonth = RenderTab(2))
+                        Require(Active(mixedDay) == 125 && Same(mixedDay, mixedWeek, 400, 173) &&
+                            Same(mixedDay, mixedMonth, 400, 173), "local override uses same heatmap peak on all tabs");
+                    e.Hours[today] = 500;
+                    p.AccountDays = false;
+                    using (var local = RenderTab(0))
+                    using (var localWeek = RenderTab(1))
+                    {
+                        Require(Active(local) == 38 && Same(local, localWeek, 400, 173), "disabled account uses local heatmap");
+                        Require(Same(day, local, 74, 303) && !Same(week, localWeek, 74, 303), "hourly data stays local while weekly totals switch");
+                        p.AccountDays = true;
+                        e.CloudDays.Clear();
+                        using (var fallback = RenderTab(2))
+                            Require(Same(local, fallback, 400, 173), "missing account falls back to local heatmap");
+                    }
+                }
+            }
+        }
+
+        static void DisplayTests(string dir)
+        {
+            var screens = new[]
+            {
+                new Size(1366, 768), new Size(1920, 1080), new Size(2048, 1080),
+                new Size(2560, 1440), new Size(3440, 1440), new Size(3840, 2160),
+                new Size(1080, 1920)
+            };
+            var prefs = new Preferences();
+            var engine = new Engine(prefs, true) { Ready = true };
+            engine.Data.Five = new Window { Seen = Json.Now, End = Json.Now + 4000, Used = 37 };
+            engine.Data.Week = new Window { Seen = Json.Now, End = Json.Now + 300000, Used = 21 };
+            var registration = new StartupShortcut(Path.Combine(dir, "dpi-test"), Application.ExecutablePath);
+            using (var d = new Dashboard(engine))
+            using (var desktop = new Panel { Size = new Size(4096, 3000) })
+            using (var settings = new Settings(engine, true, registration))
+            using (var painter = new Painter(engine) { Level = .63 })
+            {
+                // Avoid the physical desktop track-size limit for offscreen 4K renders.
+                d.TopLevel = settings.TopLevel = false;
+                desktop.Controls.Add(d);
+                desktop.Controls.Add(settings);
+                d.Show();
+                settings.Show();
+                Require(d.IsHandleCreated && settings.IsHandleCreated, "offscreen child handles");
+                var buttons = settings.Controls.OfType<Button>().ToArray();
+                foreach (var size in screens)
+                foreach (float dpi in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 1f })
+                {
+                    var area = new Rectangle(-size.Width, -180, size.Width, size.Height - (int)(48 * dpi));
+                    var anchor = new Point(3000, 2400);
+                    d.ApplyDisplay(area, dpi, anchor);
+                    settings.ApplyDisplay(area, dpi);
+                    Require(area.Contains(d.Bounds) && area.Contains(settings.Bounds), "dialogs remain on negative-coordinate display");
+                    Require(buttons.All(b => settings.ClientRectangle.Contains(b.Bounds)) &&
+                        settings.AcceptButton == null && buttons.Length == 2 && settings.CancelButton != null, "footer controls fit");
+                    Require(settings.Controls.OfType<Panel>().All(page => page.Controls.Cast<Control>().All(c =>
+                        page.ClientRectangle.Contains(c.Bounds))), "display change preserves settings rows");
+                    Require(d.Width == DisplayLayout.Dialog(new Size(732, 622), area, dpi).Width &&
+                        Math.Abs(d.Height - d.Width * 622d / 732) < 1, "dashboard retains proportions " + size + " DPI " + dpi + " actual " + d.Bounds + " expected " + DisplayLayout.Dialog(new Size(732, 622), area, dpi));
+                    if (dpi == 1)
+                        Require(d.Width == 732 && settings.Width == 512, "no accumulated scaling error");
+                    float scale = DisplayLayout.Fit(new Size(368, 151), area.Size, dpi);
+                    foreach (var logical in new[] { new Size(210, 7), new Size(292, 24), new Size(368, 151), new Size(58, 58) })
+                    {
+                        painter.Width = logical.Width;
+                        painter.BaseHeight = painter.Height = logical.Height;
+                        painter.Mini = logical.Height == Painter.StripHeight;
+                        painter.Hover = logical.Height == Painter.DetailHeight;
+                        prefs.Style = logical.Width == 58 ? 2 : 0;
+                        using (var bmp = painter.Frame(scale))
+                        {
+                            var box = DisplayLayout.Within(area, bmp.Size, anchor);
+                            Require(area.Contains(box) && bmp.Width == Math.Round(logical.Width * scale) &&
+                                bmp.Height == Math.Round(logical.Height * scale), "widget and clip fit display");
+                        }
+                    }
+                    if ((size.Width == 1920 && dpi == 1.25f) || (size.Width == 2560 && dpi == 1.5f) ||
+                        (size.Width == 3840 && dpi == 2) || (size.Width == 1366 && dpi == 1.5f))
+                    {
+                        foreach (Form form in new Form[] { d, settings })
+                        using (var bmp = new Bitmap(form.Width, form.Height))
+                        {
+                            form.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                            if (form == settings)
+                            {
+                                Require(buttons.Single(b => b.Text.Length > 0).Text.Contains("数据源"), "sources navigation retained");
+                            }
+                            bmp.Save(Path.Combine(dir, form.GetType().Name + "-" + size.Width + ".png"));
+                        }
+                    }
+                }
+            }
+            var dest = new Rectangle(-2560, 100, 2560, 1400);
+            Require(DisplayLayout.Restore(new[] { 960, 510, 1920, 1020 }, dest, new Size(438, 36)) ==
+                new Point(-1499, 800), "saved widget center scales to new work area");
+            Require(DisplayLayout.Restore(new[] { 960, 510 }, dest, new Size(438, 36)) ==
+                new Point(-1819, 610), "old two-coordinate positions remain readable");
+        }
+
+        static void AccountIsolation(string dir)
+        {
+            Require(Preferences.Dir == dir, "test ledgers isolated before first persistence");
+            string Key(string mail, string workspace = "one") => Rpc.Identity(Json.Read(
+                new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new {
+                    result = new { account = new { type = "chatgpt", email = mail, workspaceName = workspace } }
+                })));
+            string a = Key("a@example.test"), b = Key("b@example.test");
+            Require(a != b && a == Key(" A@example.test ") && a != Key("a@example.test", "two"), "stable private identity");
+            var p = new Preferences { Home = Path.Combine(dir, "shared-home"), Fx = 1 };
+            var legacy = new Engine(p, true);
+            legacy.Data.Samples.Add(999);
+            legacy.Persist();
+            string old = File.ReadAllText(legacy.Ledger);
+            var e = new Engine(p, trackAccounts: true);
+            long n = Json.Now;
+            PointData Snap(string key, int t, int used) => new PointData { At = n + t, AccountKey = key,
+                Plan = "plus", Short = new Window { Official = true, Seen = n + t, End = n + 9000, Used = used } };
+            void Spend(int t, double cost) => e.Accept(new PointData { At = n + t, Model = "sample", USD = cost, Tokens = 50 }, true);
+            Require(!e.Capacity.HasValue, "never attribute anonymous legacy samples");
+            e.Accept(Snap(a, 0, 10), true);
+            Spend(1, 5);
+            e.Accept(Snap(a, 2, 15), true);
+            e.Persist();
+            string pathA = e.Ledger;
+            Require(e.Capacity == 100 && !File.ReadAllText(pathA).Contains("example.test"), "account A private ledger");
+            e.CloudDays[DateTime.Today] = 42;
+            Spend(3, 99);
+            var unknown = Snap("", 4, 75);
+            unknown.Short.Official = false;
+            e.Accept(unknown, true);
+            Require(e.Data.Samples.Count == 1 && e.Data.Five.Used == 15, "unverified log cannot calibrate A");
+            e.Accept(Snap(b, 5, 20), true);
+            Require(e.Capacity == null && e.Ledger != pathA && e.CloudDays.Count == 0 && e.Data.RunningUsd == 0, "B same plan starts clean");
+            Spend(6, 20);
+            e.Accept(Snap(b, 7, 25), true);
+            e.Persist();
+            Require(e.Capacity == 400 && e.Total == 150, "account B calibration and local totals");
+            e.Accept(Snap(a, 8, 70), true);
+            Require(e.Capacity == 100 && e.Data.Samples.Count == 1 && e.Data.PaidSince == 0, "A restored without cross-account spend");
+            e.SelectAccount("");
+            e.Persist();
+            Require(!e.Capacity.HasValue && File.ReadAllText(legacy.Ledger) == old, "anonymous fallback cannot overwrite legacy");
+            e = new Engine(p, trackAccounts: true);
+            e.Accept(Snap(b, 9, 27), true);
+            Require(e.Capacity == 400, "B restored after restart");
+            e.Accept(Snap(a, 10, 75), true);
+            Require(e.Capacity == 100 && e.Data.SampleModels.Single() == "sample", "A restored after restart");
+            Spend(11,5);
+            double before = e.Money(n+11).Value;
+            e.SelectAccount("");
+            Spend(12,42);
+            e.Accept(Snap(a,13,75),true);
+            Require(e.Money(n+13)==before && e.Data.PaidSince==5,"same account outage keeps only verified pending spend");
+            e.Accept(Snap(a,14,75),true);
+            Require(e.Money(n+14)==before,"unchanged snapshots do not refund pending spend");
+            e.Accept(Snap(a,15,76),true);
+            Require(e.Data.PaidSince==0,"changed usage reconciles pending spend");
+            Spend(16,3);
+            e.SelectAccount("");
+            e.Accept(Snap(b,17,40),true);
+            e.Accept(Snap(a,18,76),true);
+            Require(e.Data.PaidSince==0 && e.Data.RunningUsd==0,"switch via unknown identity invalidates pending spend");
+            Spend(19,3);
+            e.SelectAccount("");
+            var renewed=Snap(a,20,76);
+            renewed.Short.End+=18000;
+            e.Accept(renewed,true);
+            Require(e.Data.PaidSince==0,"new window clears prior debit even with equal usage");
+        }
+
+        static void Pace(string dir)
+        {
+            long n = Json.Now;
+            var p = new Preferences { Pricing = 2, Custom = 200 };
+            var e = new Engine(p, true) { Ready = true };
+            using (var a = new Painter(e) { Width = 292, Height = 24, Level = .7 })
+            {
+                Require(a.TimeLeft(n) < 0, "no marker without observation");
+                e.Data.Five = new Window { Seen = n, End = n + 9000, Used = 30 };
+                Require(a.TimeLeft(n) == .5 && a.TimeLeft(n + 9000) < 0, "5h midpoint and expiry");
+                e.Data.WeeklyOnly = true;
+                e.Data.Week = new Window { Seen = n, End = n + 302400, Used = 30 };
+                Require(a.TimeLeft(n) == .5 && a.TimeLeft(n + 151200) == .25, "weekly marker tracks time");
+                Require(Painter.PaceColor(-.2).R > 170 && Painter.PaceColor(.2).G > 120 &&
+                    Painter.PaceColor(-.02) == Painter.PaceColor(.02), "pace colors and neutral band");
+                foreach (float scale in new[] { 1f, 1.25f, 1.5f, 3f })
+                using (var shown = a.Frame(scale))
+                {
+                    p.HideTimeMarker = true;
+                    using (var hidden = a.Frame(scale))
+                    {
+                        int x = (int)(146 * scale), y = (int)(21 * scale);
+                        Require(shown.GetPixel(x,y) != hidden.GetPixel(x,y) &&
+                            shown.GetPixel(x / 2,y) == hidden.GetPixel(x / 2,y), "marker toggles independently");
+                    }
+                    p.HideTimeMarker = false;
+                }
+                using (var b = new Bitmap(936, 342))
+                using (var g = Graphics.FromImage(b))
+                {
+                    g.Clear(Color.FromArgb(222,235,243));
+                    for (int i = 0; i < 3; i++)
+                    {
+                        e.Data.Week.Used = 30 + i * 20;
+                        a.Level = e.Data.Week.Left / 100;
+                        a.Pop = .74f;
+                        using (var snap = a.Frame(3)) g.DrawImageUnscaled(snap, 30, 27 + i * 108);
+                    }
+                    b.Save(Path.Combine(dir, "pace.png"));
+                }
+                a.Hover = true;
+                a.Width = 368;
+                a.Height = Painter.DetailHeight;
+                a.Pop = 0;
+                using (var snap = a.Frame(2)) snap.Save(Path.Combine(dir, "pace-detail.png"));
+                p.English = true;
+                using (var snap = a.Frame(2)) snap.Save(Path.Combine(dir, "pace-en.png"));
+            }
+            string path = Path.Combine(dir, "marker-test.json");
+            File.WriteAllText(path, "{}");
+            Require(!Json.Load<Preferences>(path).HideTimeMarker, "legacy preferences marker default");
+            p.HideTimeMarker = true;
+            Json.Save(path, p);
+            Require(Json.Load<Preferences>(path).HideTimeMarker, "marker survives restart");
+        }
+
+        static void Subscriptions(string dir)
+        {
+            long n = Json.Now;
+            var p = new Preferences { Fx = 1 };
+            var e = new Engine(p, true) { Ready = true };
+            PointData ReadQuota(string plan, long at, long end, int used, bool dual = false)
+            {
+                var row = new PointData { At = at };
+                var packet = new { planType = plan, primary = new { windowDurationMins = 10080, usedPercent = used, resetsAt = end },
+                    secondary = dual ? new { windowDurationMins = 300, usedPercent = 12, resetsAt = at + 18000 } : null };
+                row.Quota(Json.Read(new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(packet)), true);
+                return row;
+            }
+            e.Accept(ReadQuota("plus", n - 5, n + 300000, 20, true), true);
+            e.Data.Samples.Add(100);
+            Require(!e.Data.WeeklyOnly && e.Money(n) == 88, "plus dual");
+            e.Accept(ReadQuota("pro", n, n + 300000, 20), true);
+            Require(e.Data.WeeklyOnly && e.Data.Five.Seen == 0 && e.Capacity == null && e.LastReset == 0, "weekly clears old calibration");
+            e.Accept(ReadQuota("plus", n - 1, n + 300000, 20, true), false);
+            Require(e.Data.WeeklyOnly && e.Data.Plan == "pro", "ignore older dual replay");
+            e.Accept(new PointData { At = n + 1, USD = 10, Tokens = 4000 }, true);
+            e.Accept(ReadQuota("pro", n + 2, n + 300000, 25), true);
+            Require(e.Capacity == 200 && e.Money(n + 2) == 150, "weekly sample");
+            Require(e.Alert(n + 299900) == 3 && e.Money(n + 300000) == null, "weekly expiry");
+            p.Pricing = 1;
+            p.Month = 720;
+            Require(e.Capacity == 168, "weekly monthly proration");
+            p.Pricing = 0;
+            string path = Path.Combine(dir, "weekly.json");
+            Json.Save(path, e.Data);
+            var restored = Json.Load<State>(path);
+            Require(restored.WeeklyOnly && restored.MainWindow().Used == 25 && restored.Samples.Single() == 200, "weekly ledger");
+            using (var a = new Painter(e) { Width = 292, Height = 24, Level = .75 })
+            {
+                using (var b = a.Frame(2)) b.Save(Path.Combine(dir, "weekly.png"));
+                a.Hover = true;
+                a.Width = 368;
+                a.Height = Painter.DetailHeight;
+                using (var b = a.Frame(2)) b.Save(Path.Combine(dir, "weekly-details.png"));
+                p.English = true;
+                using (var b = a.Frame(2)) b.Save(Path.Combine(dir, "weekly-en.png"));
+            }
+            e.Accept(ReadQuota("pro", n + 300001, n + 904800, 0), true);
+            Require(e.Data.WeeklyClosed.Count == 1 && e.Data.Closed.Count == 0, "weekly settlement");
+            e.Accept(ReadQuota("business", n + 300002, n + 904800, 0, true), true);
+            Require(!e.Data.WeeklyOnly && e.Capacity == null && e.Data.History().Count == 0, "standard dual again");
+            e.Accept(ReadQuota("business", n + 300003, n + 904800, 0), true);
+            Require(e.Data.WeeklyOnly, "premium same plan label");
+            var local = new PointData { At = n };
+            local.Quota(Json.Read(@"{""plan_type"":""pro"",""secondary"":{""window_minutes"":10080,""used_percent"":12,""resets_at"":2000000000}}"), false);
+            var offline = new Engine(p, true);
+            offline.Accept(local, false);
+            Require(offline.Data.WeeklyOnly && offline.Data.MainWindow().Left == 88, "local weekly secondary");
+            offline.Accept(ReadQuota("pro", n + 1, n + 500000, 10, true), true);
+            local.At = local.Long.Seen = n + 2;
+            offline.Accept(local, true);
+            Require(!offline.Data.WeeklyOnly && offline.Data.Five.Valid(n + 2), "partial local update preserves valid 5h");
+            var partial = new PointData { At = n + 3 };
+            partial.Quota(Json.Read(@"{""primary"":{""window_minutes"":300},""secondary"":{""window_minutes"":10080,""used_percent"":12,""resets_at"":2000000000}}"), true);
+            offline.Accept(partial, true);
+            Require(!offline.Data.WeeklyOnly, "malformed short window cannot switch mode");
         }
 
         static void Render(string dir)
@@ -298,7 +1108,8 @@ namespace Noun
             };
             e.Data.Week = new Window
             {
-                Seen = n,
+                Seen = n - 420,
+                Official = true,
                 Used = 58,
                 End = n + 300000
             };
@@ -331,26 +1142,66 @@ namespace Noun
                 using (var snap = a.Frame(2.5f))
                     g.DrawImageUnscaled(snap, 40, 146);
                 strip.Save(Path.Combine(dir, "render.png"), ImageFormat.Png);
+                p.English = true;
+                using (var english = a.Frame(1.25f))
+                    english.Save(Path.Combine(dir, "quota-en.png"), ImageFormat.Png);
+                p.English = false;
             }
 
-            foreach (bool night in new[]
+            var sample = new Engine(p, true) { Ready = true };
+            sample.Accept(new PointData { At = n, Task = "sample", Model = "gpt-6.3-astra", Tokens = 31840000, USD = 162.26 / p.Fx }, false);
+            sample.Data.Samples.Add(75.99 / (.63 * p.Fx));
+            sample.Data.Five = new Window { Seen = n, Used = 37, End = n + 6591 };
+            sample.Data.Week = new Window { Seen = n, Used = 21, End = n + 574200 };
+            using (var details = new Painter(sample) { Hover = true, Width = 368, Height = Painter.DetailHeight, Level = .63 })
             {
-                false,
-                true
-            })
-            {
-                using (var d = new Dashboard(e, () =>
+                foreach (bool english in new[] { false, true })
                 {
-                }, night))
-                {
-                    d.ClientSize = new Size(732, 622);
-                    using (var b = new Bitmap(d.Width, d.Height))
+                    p.English = english;
+                    p.TokenPrimary = english;
+                    foreach (float scale in new[] { 1f, 1.25f, 1.5f })
+                    using (var snap = details.Frame(scale))
                     {
-                        d.DrawToBitmap(b, new Rectangle(Point.Empty, d.Size));
-                        b.Save(Path.Combine(dir, night ? "night.png" : "day.png"));
+                        Require(snap.Width == 368 * scale && snap.Height == Math.Round(151 * scale), "hover dimensions");
+                        snap.Save(Path.Combine(dir, "detail-" + (english ? "en-" : "zh-") + (int)(100 * scale) + ".png"));
+                    }
+                }
+                p.English = p.TokenPrimary = false;
+            }
+
+            Require(Dashboard.HeaderAt(462, 37) == 0 && Dashboard.HeaderAt(525, 37) == 1 &&
+                Dashboard.HeaderAt(585, 37) == 2, "dashboard period buttons");
+            Require(Dashboard.HeaderAt(656, 37) == 3 && Dashboard.HeaderAt(700, 37) == 4 &&
+                Dashboard.HeaderAt(700, 68) == -1, "dashboard title bar hit regions");
+            foreach (bool english in new[] { false, true })
+            {
+                p.English = english;
+                using (var d = new Dashboard(e))
+                {
+                    Require(!d.TopMost && d.FormBorderStyle == FormBorderStyle.None, "ordinary integrated dashboard");
+                    foreach (int period in new[] { 0, 1, 2 })
+                    {
+                        d.SelectPeriod(period);
+                        Require(d.BarAt(291, 180) == 0 && d.BarAt(674, 180) == -1 &&
+                            d.BarAt(160, 180) == -1 && d.BarAt(350, 456) == -1, "plot excludes cards and heatmap");
+                        foreach (float scale in new[] { 1f, 1.25f, 1.5f })
+                        {
+                            d.ClientSize = new Size((int)(732 * scale), (int)(622 * scale));
+                            using (var b = new Bitmap(d.Width, d.Height))
+                            {
+                                d.DrawToBitmap(b, new Rectangle(Point.Empty, d.Size));
+                                var center = b.GetPixel((int)((463 + 62 * period) * scale), (int)(27 * scale));
+                                Require(center.R > 248 && center.G > 248, "dashboard active tab at display scale");
+                                if (!english && period == 1 && scale == 1)
+                                    b.Save(Path.Combine(dir, "dashboard.png"));
+                                if (scale == 1.25f)
+                                    b.Save(Path.Combine(dir, "dashboard-" + (english ? "en" : "zh") + period + ".png"));
+                            }
+                        }
                     }
                 }
             }
+            p.English = false;
 
             foreach (float scale in new[]
             {
@@ -364,8 +1215,8 @@ namespace Noun
                     p.Style = mode;
                     a.Mini = mode == 3;
                     a.Hover = false;
-                    a.Width = mode == 2 ? 58 : 292;
-                    a.Height = mode == 2 ? 58 : mode == 3 ? 4 : 24;
+                    a.Width = mode == 2 ? 58 : mode == 3 ? Painter.StripWidth : 292;
+                    a.Height = mode == 2 ? 58 : mode == 3 ? Painter.StripHeight : 24;
                     using (var b = a.Frame(scale))
                         Require(b.Height == Math.Round(a.Height * scale), "size");
                     using (var region = a.WindowRegion(scale))
@@ -389,10 +1240,122 @@ namespace Noun
                 }
             }
 
-            using (var s = new Settings(e, true))
+            foreach (bool english in new[] { false, true })
             {
-                using (var b = new Bitmap(s.Width, s.Height))
-                    s.DrawToBitmap(b, s.ClientRectangle);
+                var prefs = new Preferences { English = english, Style = 4, Theme = 3, Fx = 7.3, NoWater = true };
+                var engine = new Engine(prefs, true);
+                string startupDir = Path.Combine(dir, "startup " + english);
+                var startup = new StartupShortcut(startupDir, Application.ExecutablePath);
+                using (var dialog = new Settings(engine, true, startup))
+                {
+                    dialog.Shown += (sender, args) =>
+                    {
+                        var page = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible && panel.Controls.Count > 0);
+                        Require(!dialog.Controls.OfType<TabControl>().Any(), "single settings page");
+                        using (var b = new Bitmap(dialog.Width, dialog.Height))
+                        {
+                            dialog.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
+                            b.Save(Path.Combine(dir, english ? "settings-en.png" : "settings.png"));
+                        }
+                        var groups = page.Controls.OfType<Panel>().OrderBy(group => group.Top).ToArray();
+                        Require(page.Controls.OfType<Label>().All(label => label.Right <= page.Width &&
+                            groups.All(group => !label.Bounds.IntersectsWith(group.Bounds))), "labels fit alongside controls");
+                        Require(groups.Length == 3 && groups.All(group => group.Controls.OfType<RadioButton>().Count(r => r.Checked) == 1), "one choice per group");
+                        var switches = page.Controls.OfType<CheckBox>().OrderBy(c => c.Top).ToArray();
+                        Require(switches.Length == 3 && !switches[2].Checked, "startup defaults off");
+                        switches[0].Checked = false;
+                        Require(switches[1].Name == "TimeMarker" && switches[1].Checked, "time marker defaults on");
+                        switches[1].Checked = false;
+                        switches[2].Checked = true;
+                        Require(groups[0].Controls.OfType<RadioButton>().Count() == 4, "legacy position card retained");
+                        Require(startup.Enabled, "startup enabled before closing");
+                        Require(prefs.NoShrink && prefs.HideTimeMarker, "switches apply while open");
+                        groups[1].Controls.OfType<RadioButton>().Single(r => !r.Checked).Checked = true;
+                        groups[2].Controls.OfType<RadioButton>().Last().Checked = true;
+                        var more = dialog.Controls.OfType<Button>().OrderBy(b => b.Left).First();
+                        more.PerformClick();
+                        Require(!page.Visible && dialog.Controls.OfType<Panel>().Count(panel => panel.Visible && panel.Controls.Count > 0) == 1, "sources opened");
+                        var sourcePage = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible);
+                        var sourceSwitches = sourcePage.Controls.OfType<CheckBox>().OrderBy(c => c.Top).ToArray();
+                        sourceSwitches[0].Checked = false;
+                        sourceSwitches[1].Checked = true;
+                        var sourcePrefs = Json.Load<Preferences>(Preferences.FileName);
+                        Require(sourcePrefs.DisableRpc && sourcePrefs.AccountDays && dialog.Visible, "source switches apply immediately");
+                        sourceSwitches[0].Checked = true;
+                        sourceSwitches[1].Checked = false;
+                        Require(!prefs.DisableRpc && !prefs.AccountDays, "source switches reversible");
+                        using (var b = new Bitmap(dialog.Width, dialog.Height))
+                        {
+                            dialog.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
+                            b.Save(Path.Combine(dir, english ? "sources-en.png" : "sources.png"));
+                        }
+                        more.PerformClick();
+                        Require(page.Visible, "sources returned");
+                        var saved = Json.Load<Preferences>(Preferences.FileName);
+                        Require(dialog.Visible && dialog.AcceptButton == null && prefs.English != english &&
+                            dialog.Text.Contains(english ? "设置" : "Settings") && saved.TokenPrimary &&
+                            saved.English == prefs.English && saved.NoShrink && saved.HideTimeMarker, "immediate language, value and persistence");
+                        dialog.CancelButton.PerformClick();
+                    };
+                    dialog.ShowDialog();
+                    Require(startup.Enabled && prefs.TokenPrimary && prefs.English != english, "close keeps live changes");
+                    Require(prefs.Style == 4 && prefs.Theme == 3 && prefs.NoWater && prefs.Fx == 7.3, "preserve legacy preferences");
+                }
+                var installed = new StartupShortcut(startupDir, Path.Combine(dir, "Program Files", "PULSE.exe"));
+                Require(!installed.Enabled, "different executable does not inherit startup");
+                installed.Set(true);
+                Require(installed.Enabled && !startup.Enabled && Directory.GetFiles(startupDir).Length == 1, "switch to installed target without duplicates");
+                prefs.Style = 0;
+                prefs.English = english;
+                prefs.NoShrink = prefs.TokenPrimary = false;
+                using (var dialog = new Settings(engine, true, installed))
+                {
+                    dialog.Shown += (sender, args) =>
+                    {
+                        var page = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible && panel.Controls.Count > 0);
+                        var cards = page.Controls.OfType<Panel>().OrderBy(g => g.Top).First().Controls.OfType<RadioButton>().ToArray();
+                        var toggle = page.Controls.OfType<CheckBox>().Single(c => c.Name == "AutoStart");
+                        Require(cards.Length == 3 && cards[0].Checked && toggle.Checked, "three position cards and current shortcut");
+                        toggle.Checked = false;
+                        using (var b = new Bitmap(dialog.Width, dialog.Height))
+                        {
+                            dialog.DrawToBitmap(b, new Rectangle(Point.Empty, b.Size));
+                            b.Save(Path.Combine(dir, english ? "cards-en.png" : "cards.png"));
+                        }
+                        cards[2].PerformClick();
+                        Require(dialog.Visible && prefs.Style == 2 && !installed.Enabled &&
+                            Json.Load<Preferences>(Preferences.FileName).Style == 2, "rings and startup applied while open");
+                        dialog.Close();
+                    };
+                    dialog.ShowDialog();
+                    Require(Directory.GetFiles(startupDir).Length == 0, "no shortcut residue");
+                }
+                using (var dialog = new Settings(engine, true, installed))
+                {
+                    dialog.Shown += (sender, args) =>
+                    {
+                        var more = dialog.Controls.OfType<Button>().Single(b => b.Text.Length > 0);
+                        more.PerformClick();
+                        var source = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible);
+                        var home = source.Controls.OfType<TextBox>().OrderBy(b => b.Top).Last();
+                        home.Text = dir;
+                        Require(prefs.Home != dir, "typing does not commit a partial source");
+                        more.PerformClick();
+                    };
+                    dialog.ShowDialog();
+                    Require(prefs.Home == dir && Json.Load<Preferences>(Preferences.FileName).Home == dir, "back commits a valid directory");
+                }
+                prefs.Style = 4;
+                var painter = new Painter(engine) { Width = 292, Height = 24 };
+                using (var fixedGlass = painter.Frame(1))
+                {
+                    prefs.Theme = 4;
+                    using (var adaptive = painter.Frame(1))
+                    {
+                        var pixel = fixedGlass.GetPixel(30, 3);
+                        Require(pixel.R > 220 && pixel == adaptive.GetPixel(30, 3), "legacy themes use the same light glass");
+                    }
+                }
             }
         }
 
@@ -407,12 +1370,25 @@ namespace Noun
 
             Application.EnableVisualStyles();
             var dir = Directory.CreateDirectory(Path.Combine(args.Length > 0 ? args[0] : Path.GetTempPath(), "NOUN-test-" + Guid.NewGuid().ToString("N"))).FullName;
+            Preferences.Dir = dir;
             Console.WriteLine(dir);
+            AccountIsolation(dir);
+            Pace(dir);
+            Subscriptions(dir);
+            QuotaTiming();
             TestData(dir);
+            StripEvents();
             BoundaryTests(dir);
             ResponsePricing(dir);
+            Calibration(dir);
             AppearanceAndValue();
             Protocol(dir);
+            // Menu creation installs a WinForms synchronization context. Run synchronous RPC fixtures first.
+            WelcomeTests(dir);
+            ExhaustionEvents();
+            TodayTotals();
+            AnnualActivity();
+            DisplayTests(dir);
             Render(dir);
             Console.WriteLine("PASS: " + count);
         }

@@ -12,7 +12,7 @@ using static Noun.Draw;
 [assembly: AssemblyTitle("PULSE")]
 [assembly: AssemblyProduct("PULSE")]
 [assembly: AssemblyDescription("PULSE Desktop for Windows 11")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 namespace Noun
 {
     static class App
@@ -24,6 +24,7 @@ namespace Noun
             {
                 if (!first)
                 {
+                    if (Environment.GetCommandLineArgs().Contains("--startup")) return;
                     MessageBox.Show("PULSE 已在运行。请查看系统托盘。\nPULSE is already running. Check the tray.", "PULSE");
                     return;
                 }
@@ -32,11 +33,15 @@ namespace Noun
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 var prefs = Json.Load<Preferences>(Preferences.FileName);
+                // The desktop app always uses random cues. Only the preview tool selects individual effects.
+                prefs.CueMode = CuePicker.RandomMode;
+                bool introduce = !Welcome.Completed;
                 while (true)
                 {
-                    using (var host = new Host(prefs))
+                    using (var host = new Host(prefs, introduce: introduce))
                     {
                         Application.Run(host);
+                        introduce = false;
                         if (!host.Restart)
                             break;
                     }
@@ -45,7 +50,70 @@ namespace Noun
         }
     }
 
-    internal sealed class Host : Form
+    // Only the UI thread consumes requests, after the previous query has finished.
+    internal sealed class QuotaSchedule
+    {
+        long lastMs, lastTime;
+        bool immediate = true, finished;
+        long retryFive, retryWeek;
+
+        public void Refresh() => immediate = true;
+        public void Observe(PointData row, long now)
+        {
+            if (row.Finish && row.At >= now - 15)
+                finished = true;
+        }
+
+        public bool Start(long ms, long now, bool active, State data)
+        {
+            long elapsed = ms - lastMs;
+            bool five = data.Five.End > lastTime && data.Five.End <= now;
+            bool week = data.Week.End > lastTime && data.Week.End <= now;
+            bool pending = (retryFive > 0 && data.Five.End == retryFive)
+                        || (retryWeek > 0 && data.Week.End == retryWeek);
+            if (!immediate && !five && !week && !(finished && elapsed >= 10000)
+                && !(pending && elapsed >= 15000)
+                && elapsed < (active ? 30000 : 300000))
+                return false;
+
+            // Give the server one extra chance if its first response still has the old window.
+            retryFive = five ? data.Five.End : 0;
+            retryWeek = week ? data.Week.End : 0;
+            immediate = finished = false;
+            lastMs = ms;
+            lastTime = now;
+            return true;
+        }
+    }
+
+    // Only accepted quota observations can produce a debit signal. A correction
+    // followed by a return to the previous high is not a second debit.
+    internal sealed class StripActivity
+    {
+        long end, lastDebit = -2000;
+        double peak;
+        public long LastTokenMs { get; private set; } = -2000;
+
+        public void Observe(PointData row, Window accepted, bool live, long now, long ms)
+        {
+            bool fresh = live && row.At <= now + 1 && row.At >= now - 12;
+            if (fresh && row.Tokens > 0) LastTokenMs = ms;
+            if (accepted == null || (row.Short != accepted && row.Long != accepted)) return;
+            if (end != accepted.End || !accepted.Valid(now))
+            {
+                end = accepted.End;
+                peak = accepted.Used;
+                lastDebit = -2000;
+                return;
+            }
+            if (fresh && accepted.Used > peak) lastDebit = ms;
+            peak = Math.Max(peak, accepted.Used);
+        }
+
+        public float Debit(long ms) => 1 - Clamp((ms - lastDebit) / 1350d);
+    }
+
+    internal sealed partial class Host : Form
     {
         internal bool Presented, Restart;
         readonly Preferences p;
@@ -60,14 +128,19 @@ namespace Noun
         };
         readonly Stopwatch watch = Stopwatch.StartNew();
         Screen screen;
-        float scale = 1, zoom;
-        int appliedTheme = -1, themeVotes;
-        (float width, float height, float dpi, int style, bool mini, bool hover) clipKey;
-        long lastCheck = -3000, rpcTime = -400000, lastPaint = -3000, lastScan = -3000, lastMotion = -2000, rollTime = -2000, resetTime = -2000, lastTheme = -5000, lastStep;
-        int occupancy = 0;
+        float scale = 1, monitorScale = 1, zoom;
+        (float width, float height, float dpi, int style, bool mini, bool hover, float inset) clipKey;
+        readonly QuotaSchedule quota = new QuotaSchedule();
+        StripActivity activity = new StripActivity();
+        readonly ExhaustionCue cue = new ExhaustionCue();
+        long lastCheck = -3000, lastPaint = -3000, lastScan = -3000, rollTime = -2000, resetTime = -2000;
+        bool collapsed, awaitingFrame;
+        IntPtr foreground;
+        double lastStepTime;
         bool hidden, drag, hold, inside, query, closing, hotkey, forcePaint = true;
         long entered;
         Point start, orig;
+        Point? stripPointer;
         double? lastValue;
         double target = -1, initial = -1;
         Dashboard dash;
@@ -86,10 +159,16 @@ namespace Noun
             }
         }
 
-        public Host(Preferences prefs)
+        readonly bool registerHotkey;
+        Welcome welcome;
+        readonly bool introduce;
+        public Host(Preferences prefs, bool registerHotkey = true, bool introduce = false)
         {
+            this.introduce = introduce;
+            this.registerHotkey = registerHotkey;
             p = prefs;
-            e = new Engine(p);
+            e = new Engine(p, trackAccounts: true);
+            if (!p.DisableRpc) loginStamp = LoginStamp();
             reader = new LogReader(p.Root);
             art = new Painter(e);
             FormBorderStyle = FormBorderStyle.None;
@@ -107,7 +186,12 @@ namespace Noun
                 if (m.Button == MouseButtons.Left)
                     Toggle();
             };
-            frame.Tick += (s, a) => Tick();
+            frame.Tick += (s, a) =>
+            {
+                // Don't interleave a timer tick with a pending compositor frame.
+                if (!awaitingFrame || watch.Elapsed.TotalMilliseconds - lastStepTime >= 50)
+                    Tick();
+            };
             MouseEnter += (s, a) => frame.Interval = 15;
             MouseLeave += (s, a) => frame.Interval = 15;
             MouseMove += (s, m) =>
@@ -115,6 +199,7 @@ namespace Noun
                 if (hold && (Math.Abs(Cursor.Position.X - start.X) > 4 || Math.Abs(Cursor.Position.Y - start.Y) > 4) && p.Style != 0 && p.Style != 3 && p.Style != 4)
                 {
                     drag = true;
+                    cue.Cancel();
                     var pt = Cursor.Position;
                     Location = new Point(orig.X + pt.X - start.X, orig.Y + pt.Y - start.Y);
                 }
@@ -153,7 +238,8 @@ namespace Noun
                     p.Places[p.Monitor] = new[]
                     {
                         Left - dest.WorkingArea.Left + Width / 2,
-                        Top - dest.WorkingArea.Top
+                        Top - dest.WorkingArea.Top,
+                        dest.WorkingArea.Width, dest.WorkingArea.Height
                     };
                     Save();
                     Reload();
@@ -166,22 +252,42 @@ namespace Noun
         protected override void OnShown(EventArgs a)
         {
             base.OnShown(a);
-            hotkey = Win.RegisterHotKey(Handle, 201, 0x4003, (uint)Keys.N);
+            hotkey = registerHotkey && Win.RegisterHotKey(Handle, 201, 0x4003, (uint)Keys.N);
+            Win.Frost(Handle);
             tray.Visible = true;
             Reload();
+            if (introduce)
+            {
+                welcome = new Welcome(p);
+                welcome.FormClosed += (sender, args) =>
+                {
+                    welcome = null;
+                    forcePaint = true;
+                    lastCheck = -5000;
+                    if (!closing) Tick();
+                };
+            }
             Tick();
+            welcome?.Show();
             frame.Start();
         }
 
         protected override void WndProc(ref Message m)
         {
+            // WM_POWERBROADCAST / PBT_APMRESUMEAUTOMATIC, including unattended wakes.
+            if (m.Msg == 0x218 && m.WParam.ToInt32() == 0x12)
+            {
+                lastScan = -3000;
+                quota.Refresh();
+            }
+
             if (m.Msg == 0x312 && m.WParam.ToInt32() == 201)
             {
                 Toggle();
                 return;
             }
 
-            if (m.Msg == 0x7e || m.Msg == 0x2e0)
+            if (m.Msg == 0x7e || m.Msg == 0x2e0 || m.Msg == 0x1a)
             {
                 lastCheck = -3000;
                 forcePaint = true;
@@ -199,11 +305,14 @@ namespace Noun
         protected override void OnFormClosed(FormClosedEventArgs a)
         {
             closing = true;
+            welcome?.Close();
+            cue.Cancel();
             frame.Stop();
             frame.Dispose();
             tray.Visible = false;
             tray.Dispose();
             menu?.Dispose();
+            art.Dispose();
             logo.Dispose();
             if (hotkey)
                 Win.UnregisterHotKey(Handle, 201);
@@ -234,46 +343,87 @@ namespace Noun
         {
             if (dash == null || dash.IsDisposed)
             {
-                dash = new Dashboard(e, Options, art.Dark);
+                dash = new Dashboard(e);
                 dash.Show();
             }
-            else
-            {
+            else if (dash.WindowState == FormWindowState.Minimized)
                 dash.WindowState = FormWindowState.Normal;
-                dash.Activate();
+
+            dash.FitCurrentScreen();
+            dash.BringToFront();
+            dash.Activate();
+            // The widget does not take focus. If Windows declines activation,
+            // raise the dashboard once and immediately return it to the normal band.
+            if (Win.GetForegroundWindow() != dash.Handle)
+            {
+                dash.TopMost = true;
+                dash.TopMost = false;
             }
         }
 
+        int sourceRevision;
         void Options()
         {
+            bool disabled = p.DisableRpc, days = p.AccountDays, english = p.English;
+            string exe = p.Exe;
+            cue.Cancel();
             using (var dlg = new Settings(e, hotkey))
             {
-                if (dlg.ShowDialog() != DialogResult.OK)
-                    return;
-                bool change = dlg.Before != p.Root;
-                Save();
-                if (change)
+                dlg.Changed += () =>
+                {
+                    if (closing || p.Root != dlg.Before) return;
+                    if (disabled != p.DisableRpc || days != p.AccountDays || exe != p.Exe)
+                    {
+                        sourceRevision++;
+                        if (disabled != p.DisableRpc)
+                        {
+                            cue.Reset();
+                            e.SetAccountMode(!p.DisableRpc);
+                            loginStamp = p.DisableRpc ? 0 : LoginStamp();
+                        }
+                        disabled = p.DisableRpc;
+                        days = p.AccountDays;
+                        exe = p.Exe;
+                        e.CloudDays.Clear();
+                        cli = null;
+                        quota.Refresh();
+                    }
+                    if (english != p.English)
+                    {
+                        english = p.English;
+                        BuildMenu();
+                        if (dash != null && !dash.IsDisposed)
+                            dash.Text = T("PULSE   用量概览", "PULSE   Usage");
+                    }
+                    lastCheck = -5000;
+                    forcePaint = true;
+                    Tick();
+                };
+                dlg.ShowDialog(dash != null && dash.Visible && dash.WindowState != FormWindowState.Minimized ? dash : null);
+                if (dlg.Before != p.Root)
                 {
                     Restart = true;
                     Close();
-                    return;
                 }
-
-                e.CloudDays.Clear();
-                if (dash != null && !dash.IsDisposed)
-                    dash.Close();
-                Reload();
             }
         }
 
+        // Implemented only by the standalone preview tool.
+        partial void AddPreviewCommands();
+
         void Reload()
         {
-            lastCheck = lastTheme = -5000;
-            rpcTime = -400000;
+            lastCheck = -5000;
+            quota.Refresh();
             inside = false;
             zoom = 0;
             forcePaint = true;
             cli = null;
+            BuildMenu();
+        }
+
+        void BuildMenu()
+        {
             var old = menu;
             menu = new ContextMenuStrip
             {
@@ -288,7 +438,7 @@ namespace Noun
             Item(T("设置", "Settings"), Options);
             Item(T("立即刷新", "Refresh now"), () =>
             {
-                rpcTime = -400000;
+                quota.Refresh();
                 lastScan = -3000;
                 forcePaint = true;
             });
@@ -302,11 +452,34 @@ namespace Noun
                 Save();
                 Reload();
             });
+            Item(T("去看看作者", "Visit author on GitHub"), () =>
+            {
+                const string url = "https://github.com/longxiaoxiaoqi/PULSE";
+                try
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    MessageBox.Show(T("无法打开浏览器，请手动访问", "Could not open the browser. Visit") +
+                        Environment.NewLine + url, "PULSE");
+                }
+            });
             menu.Items.Add(new ToolStripSeparator());
+            AddPreviewCommands();
             Item(T("退出 PULSE", "Quit PULSE"), Close);
             tray.ContextMenuStrip = menu;
             old?.Dispose();
             frame.Interval = 30;
+        }
+
+        internal void AcceptObservation(PointData row, bool live, long now)
+        {
+            e.Accept(row, live);
+            long ms = watch.ElapsedMilliseconds;
+            activity.Observe(row, e.Data.MainWindow(), live, now, ms);
+            cue.Observe(row, e.Data, live, now, ms, p.AnimationMode());
+            if (hidden || drag || closing) cue.Cancel();
         }
 
         async void Scan()
@@ -320,20 +493,22 @@ namespace Noun
                 if (closing)
                     return;
                 bool loaded = e.Ready;
-                long prev = e.Total;
                 long reset = e.LastReset;
+                long now = Json.Now;
                 foreach (var row in batch)
-                    e.Accept(row, loaded);
+                {
+                    AcceptObservation(row, loaded, now);
+                    if (loaded)
+                        quota.Observe(row, now);
+                }
                 e.FileCount = reader.Files;
                 e.Errors = reader.Errors;
                 e.Ready = true;
                 if (batch.Count > 0)
                 {
-                    if (loaded && e.Total > prev && Json.Now - e.LastToken <= 12)
-                        lastMotion = watch.ElapsedMilliseconds;
                     if (e.LastReset > reset)
                         resetTime = watch.ElapsedMilliseconds;
-                    e.Persist();
+                    if (p.DisableRpc) e.Persist();
                     forcePaint = true;
                     if (!loaded && batch.Count > 500)
                     {
@@ -355,10 +530,30 @@ namespace Noun
             }
         }
 
+        // Metadata only. The account identity itself comes from the CLI.
+        long loginStamp;
+        long LoginStamp()
+        {
+            try { return File.GetLastWriteTimeUtc(Path.Combine(p.Root, "auth.json")).Ticks; }
+            catch { return 0; }
+        }
+
+        void SwitchAccount(string key)
+        {
+            if (!e.SelectAccount(key)) return;
+            cue.Reset();
+            activity = new StripActivity();
+            target = initial = art.Level = -1;
+            lastValue = null;
+            resetTime = -2000;
+            dash?.Invalidate();
+            forcePaint = true;
+        }
+
         async void RefreshQuota()
         {
+            int revision = sourceRevision;
             query = true;
-            rpcTime = watch.ElapsedMilliseconds;
             try
             {
                 if (p.DisableRpc)
@@ -367,39 +562,49 @@ namespace Noun
                     return;
                 }
 
-                cli = cli ?? await Task.Run(() => Rpc.Find(p));
+                string found = cli ?? await Task.Run(() => Rpc.Find(p));
+                if (revision != sourceRevision || closing) return;
+                cli = found;
                 if (cli == null)
                 {
+                    SwitchAccount("");
                     e.RpcStatus = T("未找到 codex.exe · 本地日志", "No codex.exe · local logs");
                     return;
                 }
 
                 string current = cli;
                 string home = p.Root;
+                long stamp = loginStamp;
                 var data = await Task.Run(() => Rpc.Query(current, home, p.AccountDays));
-                if (current != cli || p.DisableRpc)
+                if (revision != sourceRevision || current != cli || p.DisableRpc || stamp != loginStamp || stamp != LoginStamp())
                     return;
                 if (closing)
                     return;
                 if (data != null)
                 {
+                    SwitchAccount(data.AccountKey);
                     e.CloudDays = data.Days ?? new System.Collections.Generic.Dictionary<DateTime, long>();
                     long old = e.LastReset;
-                    e.Accept(data, true);
+                    AcceptObservation(data, true, Json.Now);
                     if (old != e.LastReset)
                         resetTime = watch.ElapsedMilliseconds;
                     e.LastSync = Json.Now;
-                    e.RpcStatus = T("官方接口已同步", "Account synced");
+                    e.RpcStatus = data.AccountKey.Length > 0 ? T("官方接口已同步 · 账号独立校准", "Account synced · separate calibration")
+                        : T("无法识别账号 · 校准暂停", "Unknown account · calibration paused");
                     e.Persist();
+                    if (e.Stored.Length > 0) e.RpcStatus = e.Stored;
                 }
                 else
                 {
+                    SwitchAccount("");
                     e.CloudDays.Clear();
                     e.RpcStatus = T("账户查询无数据 · 本地日志", "No account result · logs");
                 }
             }
             catch
             {
+                if (revision != sourceRevision || closing) return;
+                if (!p.DisableRpc) SwitchAccount("");
                 e.CloudDays.Clear();
                 e.RpcStatus = T("查询失败 · 本地日志", "Account unavailable · logs");
             }
@@ -416,7 +621,7 @@ namespace Noun
             var a = screen.WorkingArea;
             int margin = (int)(10 * scale);
             int x = p.Align == 0 ? a.Left + margin : p.Align == 2 ? a.Right - w - margin : a.Left + (a.Width - w) / 2, y = b.Top;
-            if (!(occupancy == 1 && !p.NoShrink) && !art.Mini)
+            if (!collapsed && !art.Mini)
             {
                 switch (p.Style)
                 {
@@ -425,8 +630,9 @@ namespace Noun
                     case 5:
                         if (p.Places.TryGetValue(screen.DeviceName, out var xy) && xy.Length >= 2)
                         {
-                            x = a.Left + xy[0] - w / 2;
-                            y = a.Top + xy[1];
+                            var restored = DisplayLayout.Restore(xy, a, new Size(w, h));
+                            x = restored.X;
+                            y = restored.Y;
                         }
                         else
                             y = a.Top + margin * 5;
@@ -444,7 +650,21 @@ namespace Noun
                 }
             }
 
-            return new Rectangle(Math.Max(b.Left, Math.Min(b.Right - w, x)), y, w, h);
+            bool floating = !collapsed && (p.Style == 1 || p.Style == 2 || p.Style == 5);
+            return DisplayLayout.Within(floating ? a : b, new Size(w, h), new Point(x, y));
+        }
+
+        // Wait off the UI thread while painting. Keep the timer as a fallback for remote desktops.
+        async void NextFrame()
+        {
+            awaitingFrame = true;
+            double startTime = watch.Elapsed.TotalMilliseconds;
+            int result = await Task.Run(() => Win.DwmFlush());
+            if (closing) return;
+            if (result != 0 || watch.Elapsed.TotalMilliseconds - startTime < 2)
+                await Task.Delay(12);
+            awaitingFrame = false;
+            if (!closing && !hidden && !drag) Tick();
         }
 
         void Tick()
@@ -455,87 +675,120 @@ namespace Noun
             if (ms - lastScan >= (e.Active ? 900 : 2600))
             {
                 lastScan = ms;
+                if (!p.DisableRpc)
+                {
+                    long stamp = LoginStamp();
+                    if (stamp != loginStamp)
+                    {
+                        loginStamp = stamp;
+                        SwitchAccount("");
+                        quota.Refresh();
+                    }
+                }
                 Scan();
             }
 
-            if (e.Ready && !query && ms - rpcTime >= (e.Active ? 60000 : 300000))
+            if (e.Ready && !query && quota.Start(ms, n, e.Active, e.Data))
                 RefreshQuota();
             if (ms - lastCheck >= 630 || screen == null)
             {
                 screen = Screen.AllScreens.FirstOrDefault(a => a.DeviceName == p.Monitor) ?? Screen.PrimaryScreen;
-                scale = Win.Scale(screen);
+                if (screen == null || screen.WorkingArea.Width < 64 || screen.WorkingArea.Height < 64) return;
+                float nextScale = Win.Scale(screen);
+                if (nextScale != monitorScale) forcePaint = true;
+                monitorScale = nextScale;
                 lastCheck = ms;
-                int occ = Win.Occupancy(screen, Handle);
-                if (occ != occupancy)
+                var active = Win.GetForegroundWindow();
+                bool collapse = !p.NoShrink && Win.CoversScreen(screen, Handle, active);
+                if (!hidden && (active != foreground || collapse != collapsed || !Win.IsTopmost(Handle)))
+                    Win.RaiseWidget(Handle);
+                foreground = active;
+                if (collapse != collapsed)
                     forcePaint = true;
-                occupancy = occ;
+                collapsed = collapse;
             }
 
-            if (hidden || occupancy == 2 && !p.ShowFull)
+            if (hidden)
             {
+                cue.Cancel();
+                cue.Layout(false, true, n, ms);
+                stripPointer = null;
                 if (Visible)
                     Hide();
                 frame.Interval = 320;
                 return;
             }
 
-            if (!Visible)
+            if (!Visible && welcome == null)
             {
                 Show();
+                Win.RaiseWidget(Handle);
                 forcePaint = true;
             }
 
-            bool hit = Bounds.Contains(Cursor.Position) && !menu.Visible;
+            bool strip = collapsed || p.Style == 3;
+            // Growing underneath a stationary pointer is not a request for details.
+            var pointer = Cursor.Position;
+            if (!strip || (!cue.Active && !art.CueDocked) || stripPointer != pointer) stripPointer = null;
+            bool hit = welcome == null && Bounds.Contains(pointer) && !menu.Visible && !cue.Previewing && !stripPointer.HasValue;
+            if (strip && cue.Active && !hit) stripPointer = pointer;
             if (hit != inside)
             {
                 inside = hit;
                 entered = ms;
+                if (hit) Win.RaiseWidget(Handle);
             }
 
             float goal = inside && ms - entered >= 105 && !hold ? 1 : 0;
             if (hold)
                 goal = zoom;
-            float stride = Math.Min(40, ms - lastStep) / (goal > zoom ? 280f : 225f);
-            lastStep = ms;
-            bool grow = Math.Abs(zoom - goal) > .001;
+            double now = watch.Elapsed.TotalMilliseconds;
+            float stride = (float)Math.Min(34, now - lastStepTime) / (goal > zoom ? 300f : 245f);
+            lastStepTime = now;
+            bool grow = zoom != goal;
             if (grow)
                 zoom = p.NoGrow ? goal : zoom < goal ? Math.Min(1, zoom + stride) : Math.Max(0, zoom - stride);
-            bool mini = (occupancy == 1 && !p.NoShrink || p.Style == 3) && zoom == 0;
+            if (inside || hold || zoom > 0 || menu.Visible || (!strip && p.Style != 0))
+                cue.Cancel();
+            float extent = cue.Layout(strip, p.NoGrow || inside || zoom > 0 || hold, n, ms);
+            bool moving = strip && extent > 0 && extent < 1;
+            bool mini = strip && extent == 0 && zoom == 0;
             float u = Painter.Ease(zoom);
-            int baseW = p.Style == 2 ? 58 : Math.Max(p.Layout == 3 ? 202 : 160, art.Desired());
-            int baseH = p.Style == 2 ? 58 : p.Style == 5 ? Math.Max(p.Height, 36) : p.Height;
-            if (occupancy == 1 && !p.NoShrink || p.Style == 3)
+            art.CueDocked = strip && extent > 0;
+            art.CompactOpacity = moving ? Painter.Ease(Clamp((extent - .55f)/.45f)) : 1;
+            int baseW = p.Style == 2 && !art.CueDocked ? 58 : Math.Max(p.Layout == 3 ? 202 : 160, art.Desired());
+            int baseH = art.CueDocked ? p.Height : p.Style == 2 ? 58 : p.Style == 5 ? Math.Max(p.Height, 36) : p.Height;
+            if (strip && extent == 0)
             {
-                baseW = 210;
-                baseH = 4;
+                baseW = Painter.StripWidth;
+                baseH = Painter.StripHeight;
             }
 
             art.Mini = mini;
             art.Hover = u > .5f;
             art.Reveal = u;
             art.BaseHeight = baseH;
-            art.Width = Math.Min(screen.Bounds.Width / scale, baseW + (Math.Max(368, baseW) - baseW) * u);
+            art.BaseWidth = baseW;
+            art.DetailWidth = Math.Max(368, baseW);
+            scale = DisplayLayout.Fit(new Size((int)art.DetailWidth, Math.Max(Painter.DetailHeight, baseH)),
+                screen.WorkingArea.Size, monitorScale);
+            art.Width = baseW + (art.DetailWidth - baseW) * u;
             art.Height = baseH + (Painter.DetailHeight - baseH) * u;
-            var pos = Place((int)Math.Round(art.Width * scale), (int)Math.Round(art.Height * scale));
-            bool changed = Bounds != pos;
-            if (ms - lastTheme >= 3000)
+            if (moving)
             {
-                lastTheme = ms;
-                int brightness = p.Theme == 4 && zoom == 0 && !inside ? Win.Brightness(pos) : -1;
-                bool night = Win.SelectDark(p.Theme, art.Dark, p.Theme == 0 && Win.SystemDark(art.Dark), brightness);
-                if (night == art.Dark) themeVotes = 0;
-                if (appliedTheme != p.Theme || night != art.Dark && (p.Theme != 4 || ++themeVotes >= 2))
-                {
-                    themeVotes = 0;
-                    appliedTheme = p.Theme;
-                    art.Dark = night;
-                    Win.Frost(Handle, night, p.Theme);
-                    forcePaint = true;
-                }
+                art.Width = Painter.StripWidth + (baseW - Painter.StripWidth) * extent;
+                art.Height = Painter.StripHeight + (baseH - Painter.StripHeight) * extent;
             }
-
+            var pos = Place((int)Math.Round(art.Width * scale), (int)Math.Round(art.Height * scale));
+            if (welcome != null)
+            {
+                welcome.Destination = pos;
+                frame.Interval = 160;
+                return;
+            }
+            bool changed = Bounds != pos;
             double? val = e.PrimaryValue(n);
-            double level = e.Data.Five.Valid(n) ? e.Data.Five.Left / 100 : -1;
+            double level = e.Data.MainWindow().Valid(n) ? e.Data.MainWindow().Left / 100 : -1;
             if (val != lastValue || target != level)
             {
                 art.OldValue = lastValue;
@@ -547,15 +800,23 @@ namespace Noun
             }
 
             art.Roll = Clamp((ms - rollTime) / 440d);
-            art.Pop = 1 - Clamp((ms - lastMotion) / 1350d);
+            art.Pop = 1 - Clamp((ms - activity.LastTokenMs) / 1350d);
+            art.Debit = mini && !p.NoPulse ? activity.Debit(ms) : 0;
             art.Glint = Clamp((ms - resetTime) / 1020d);
             float f = Clamp((ms - rollTime) / 770d);
             art.Level = initial + (target - initial) * f * f * (3 - 2 * f);
-            bool animate = grow || f < 1 || art.Pop > 0 || art.Glint < 1;
+            bool overlay = extent == 1 && cue.Render(this, pos, scale, n, ms);
+            if (!overlay && art.Cue.HasValue) forcePaint = true;
+            art.Cue = overlay ? (CueKind?)cue.Kind : null;
+            art.CueProgress = cue.Progress;
+            bool animate = grow || (strip && (cue.Active || extent > 0)) || f < 1 || art.Pop > 0 || art.Debit > 0 || art.Glint < 1;
             bool breathing = !p.NoBreath && e.Alert(n) > 1;
-            frame.Interval = animate || inside && zoom == 0 ? 15 : breathing ? 48 : inside ? 60 : 160;
-            if (!animate && !forcePaint && !changed && ms - lastPaint < (breathing ? 85 : 940))
+            frame.Interval = animate || overlay ? 40 : inside && zoom == 0 ? 15 : breathing ? 48 : inside ? 60 : 160;
+            if ((animate || overlay) && !awaitingFrame)
+                NextFrame();
+            if (!animate && !overlay && !forcePaint && !changed && ms - lastPaint < (breathing ? 85 : 940))
                 return;
+            // Resize before applying the clip so the hit region can grow with the window.
             if (changed)
                 Bounds = pos;
             UpdateGlassRegion();
@@ -563,7 +824,8 @@ namespace Noun
                 Presented = Win.Present(Handle, image, pos.Location);
             if (forcePaint || ms - lastPaint > 800)
             {
-                tray.Text = "PULSE  ·  5H " + Percent(e.Data.Five, n) + "  /  7D " + Percent(e.Data.Week, n) + "\n" + art.Source();
+                tray.Text = e.Data.WeeklyOnly ? "PULSE  7D " + Percent(e.Data.Week, n) + "  " + Countdown(e.Data.Week, n) + "\n" + art.Source(true)
+                    : "PULSE  5H " + Percent(e.Data.MainWindow(), n) + "  7D " + Percent(e.Data.Week, n) + "\n" + art.Source() + "  " + art.Source(true);
                 if (dash != null && !dash.IsDisposed)
                     dash.Invalidate();
             }
@@ -575,7 +837,7 @@ namespace Noun
         void UpdateGlassRegion()
         {
             // Windows applies the backdrop to the whole HWND, including transparent pixels.
-            var key = (art.Width, art.Height, scale, p.Style, art.Mini, art.Hover);
+            var key = (art.Width, art.Height, scale, p.Style, art.Mini, art.Hover, art.CueInset);
             if (clipKey.Equals(key))
                 return;
             Region = art.WindowRegion(scale);

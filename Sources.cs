@@ -17,8 +17,12 @@ namespace Noun
             public long Pos, Mark, Size;
             public bool Modern;
             public string Model = "", Turn;
+            public PointData Legacy;
+            public long LegacyPoll, LegacyInput, LegacyOutput;
+            public string LegacyId;
         }
 
+        long poll;
         public int Errors, Files;
         readonly Dictionary<string, Cursor> cursors = new Dictionary<string, Cursor>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> ids = new HashSet<string>();
@@ -39,6 +43,8 @@ namespace Noun
                 {
                     cursor.Pos = 0;
                     cursor.Mark = 0;
+                    cursor.Legacy = null;
+                    cursor.Modern = false;
                 }
 
                 long pos = f.Position = cursor.Pos;
@@ -85,6 +91,7 @@ namespace Noun
 
         public List<PointData> Poll()
         {
+            poll++;
             var list = new List<PointData>();
             Files = 0;
             foreach (var dir in new[]
@@ -171,6 +178,7 @@ namespace Noun
             };
             if (k == "task_started")
             {
+                c.Legacy = null;
                 c.Turn = id + ":" + p.Str("turn_id");
                 e.Task = c.Turn;
                 e.Start = true;
@@ -186,15 +194,11 @@ namespace Noun
             }
 
             Map u;
-            if (k == "token_usage_record")
+            bool modern = k == "token_usage_record";
+            long total = 0;
+            if (modern)
             {
-                c.Modern = true;
-                string rid = p.Str("response_id");
-                if (rid.Length > 0 && !ids.Add(rid))
-                    return;
                 u = p.Obj("usage");
-                if (u == null)
-                    return;
                 // The response may use a different model without changing the turn context.
                 string responseModel = p.Str("model");
                 if (!string.IsNullOrWhiteSpace(responseModel))
@@ -204,22 +208,62 @@ namespace Noun
             {
                 e.Quota(p.Obj("rate_limits"), false);
                 Map info = p.Obj("info");
-                long total = (long)info.Obj("total_token_usage").Num("total_tokens");
+                total = (long)info.Obj("total_token_usage").Num("total_tokens");
                 u = info.Obj("last_token_usage");
                 if (c.Modern || total > 0 && c.Mark == total || u == null)
                 {
                     list.Add(e);
                     return;
                 }
-
-                if (total > 0)
-                    c.Mark = total;
             }
             else
                 return;
             long input = (long)u.Num("input_tokens"), output = (long)u.Num("output_tokens");
             e.Tokens = (long)u.Num("total_tokens", input + output);
+            // Invalid placeholders must not claim a response ID or disable legacy accounting.
+            if (e.Tokens <= 0 || input < 0 || output < 0)
+            {
+                if (!modern)
+                {
+                    e.Tokens = 0;
+                    list.Add(e);
+                }
+                return;
+            }
             e.USD = ModelCost.Bill(e.Model, input, (long)u.Num("cached_input_tokens"), output, (long)u.Num("cache_write_input_tokens"), out e.Unknown);
+            string rid = p.Str("response_id");
+            if (modern)
+            {
+                c.Modern = true;
+                var prior = c.Legacy;
+                c.Legacy = null;
+                if (rid.Length > 0 && !ids.Add(rid)) return;
+                // The first response can follow its legacy counter, even across two Polls.
+                // Prefer explicit IDs. Without one, require a nearby matching usage in this turn.
+                if (prior != null && prior.Task == e.Task && prior.Tokens == e.Tokens &&
+                    (rid.Length > 0 && c.LegacyId.Length > 0 ? rid == c.LegacyId :
+                        Math.Abs(prior.At - at) <= 2 &&
+                        (c.LegacyInput < 0 || c.LegacyInput == input) &&
+                        (c.LegacyOutput < 0 || c.LegacyOutput == output)))
+                {
+                    if (c.LegacyPoll != poll) return; // already delivered; never mutate a prior batch
+                    // Leave the quota and timestamp on the original row. Price the usage
+                    // with the actual response model before the engine sees the batch.
+                    prior.Model = e.Model;
+                    prior.USD = e.USD;
+                    prior.Unknown = e.Unknown;
+                    return;
+                }
+            }
+            else
+            {
+                if (total > 0) c.Mark = total;
+                c.Legacy = e;
+                c.LegacyId = rid;
+                c.LegacyPoll = poll;
+                c.LegacyInput = (long)u.Num("input_tokens", -1);
+                c.LegacyOutput = (long)u.Num("output_tokens", -1);
+            }
             list.Add(e);
         }
     }
@@ -320,7 +364,19 @@ namespace Noun
             return days;
         }
 
-        public static async Task<PointData> Query(string exe, string home, bool withDays = false, int timeoutMs = 12000)
+        internal static string Identity(Map packet)
+        {
+            var account = packet.Obj("result").Obj("account");
+            string email = account.Str("email").Trim().ToLowerInvariant();
+            if (account.Str("type") != "chatgpt" || email.Length == 0) return "";
+            // The current app-server schema exposes a workspace name, not a stable workspace ID.
+            string workspace = account.Str("workspaceName").Trim();
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(
+                    "pulse-account-v1\0" + email + "\0" + workspace))).Replace("-", "");
+        }
+
+        public static async Task<PointData> Query(string exe, string home, bool withDays = false, int timeoutMs = 20000)
         {
             if (exe == null)
                 return null;
@@ -352,6 +408,13 @@ namespace Noun
                     writer.Flush();
                     var watch = Stopwatch.StartNew();
                     PointData quota = null;
+                    string identity = "";
+                    bool verified = false;
+                    void ReadIdentity(int id)
+                    {
+                        writer.WriteLine("{\"method\":\"account/read\",\"id\":" + id + ",\"params\":{\"refreshToken\":false}}");
+                        writer.Flush();
+                    }
                     for (int n = 0; n < 120 && watch.ElapsedMilliseconds < timeoutMs; n++)
                     {
                         var read = proc.StandardOutput.ReadLineAsync();
@@ -363,30 +426,44 @@ namespace Noun
                         if (!line.StartsWith("{"))
                             continue;
                         Map msg = Json.Read(line);
-                        if (msg.Obj("error") != null)
-                            return quota;
-                        if (msg.Str("id") == "1")
+                        string id = msg.Str("id");
+                        if (identity.Length > 0 && msg.Str("method") == "account/updated") return null;
+                        if (msg.Obj("error") != null && id != "4")
+                            return verified ? quota : null;
+                        if (id == "1")
                         {
                             writer.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
+                            ReadIdentity(4);
+                        }
+                        else if (id == "4")
+                        {
+                            identity = Identity(msg);
                             writer.WriteLine("{\"method\":\"account/rateLimits/read\",\"id\":2}");
                             writer.Flush();
                         }
-                        else if (msg.Str("id") == "2")
+                        else if (id == "2")
                         {
                             quota = Decode(msg);
-                            if (!withDays || quota == null)
-                                return quota;
+                            if (quota == null || identity.Length == 0) return quota;
+                            ReadIdentity(5);
+                        }
+                        else if (id == "5" && quota != null)
+                        {
+                            if (identity != Identity(msg)) return null;
+                            quota.AccountKey = identity;
+                            verified = true;
+                            if (!withDays) return quota;
                             writer.WriteLine("{\"method\":\"account/usage/read\",\"id\":3}");
                             writer.Flush();
                         }
-                        else if (msg.Str("id") == "3" && quota != null)
+                        else if (id == "3" && verified)
                         {
                             quota.Days = ReadDays(msg);
                             return quota;
                         }
                     }
 
-                    return quota;
+                    return verified ? quota : null;
                 }
                 finally
                 {

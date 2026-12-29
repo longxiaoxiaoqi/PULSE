@@ -12,7 +12,7 @@ try {
     }
     if (!$compiler) { throw 'Install Visual Studio Build Tools with .NET desktop build tools.' }
     function Invoke-PulseCompiler {
-        & $compiler /nologo /utf8output /codepage:65001 /optimize+ /deterministic+ /platform:x64 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll @args
+        & $compiler /nologo /utf8output /codepage:65001 /optimize+ /deterministic+ /platform:x64 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /resource:assets\Welcome.png,Pulse.Welcome @args
         if ($LASTEXITCODE) {throw 'Build failed'}
     }
     New-Item -ItemType Directory -Path build -Force | Out-Null

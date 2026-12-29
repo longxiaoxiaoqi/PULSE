@@ -6,7 +6,6 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
-using Microsoft.Win32;
 
 namespace Noun
 {
@@ -67,8 +66,6 @@ namespace Noun
         [DllImport("user32.dll")]
         static extern int ReleaseDC(IntPtr h, IntPtr dc);
         [DllImport("gdi32.dll")]
-        static extern uint GetPixel(IntPtr dc, int x, int y);
-        [DllImport("gdi32.dll")]
         static extern IntPtr CreateCompatibleDC(IntPtr dc);
         [DllImport("gdi32.dll")]
         static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
@@ -79,69 +76,49 @@ namespace Noun
         [DllImport("user32.dll")]
         static extern bool UpdateLayeredWindow(IntPtr h, IntPtr target, ref Point p, ref Size size, IntPtr source, ref Point origin, int key, ref Blend blend, int flags);
         [DllImport("user32.dll")]
-        public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, int flags);
+        static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, int flags);
+        [DllImport("user32.dll")]
+        static extern int GetWindowLong(IntPtr h, int index);
+
+        internal static bool SetDisplayBounds(IntPtr window, Rectangle r) =>
+            SetWindowPos(window, IntPtr.Zero, r.X, r.Y, r.Width, r.Height, 0x14); // NOZORDER | NOACTIVATE
+
+        public static bool IsTopmost(IntPtr h) => (GetWindowLong(h, -20) & 8) != 0; // WS_EX_TOPMOST
+        public static void RaiseWidget(IntPtr h)
+        {
+            const int flags = 0x13; // NOSIZE | NOMOVE | NOACTIVATE
+            SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, flags);
+            if (IsTopmost(h)) return;
+            // Rebuild a lost topmost state without activating the widget.
+            SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, flags);
+            SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, flags);
+        }
+
         public static float Scale(Screen s)
         {
             Point p = new Point(s.Bounds.Left + 1, s.Bounds.Top + 1);
             return GetDpiForMonitor(MonitorFromPoint(p, 2), 0, out var dpi, out _) == 0 ? dpi / 96f : 1f;
         }
 
-        public static bool SystemDark(bool fallback)
+        public static bool CoversScreen(Screen s, IntPtr self, IntPtr h)
         {
-            try
-            {
-                return Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) is int value && value == 0;
-            }
-            catch (UnauthorizedAccessException) { return fallback; }
-            catch (System.Security.SecurityException) { return fallback; }
-            catch (System.IO.IOException) { return fallback; }
-        }
-
-        internal static bool SelectDark(int mode, bool current, bool systemDark, int brightness)
-        {
-            if (mode == 0) return systemDark;
-            if (mode != 4) return mode == 3;
-            return brightness < 0 ? current : brightness < (current ? 155 : 94);
-        }
-
-        public static int Brightness(Rectangle zone)
-        {
-            IntPtr dc = GetDC(IntPtr.Zero);
-            try
-            {
-                int[] samples = new int[5];
-                int count = 0;
-                for (int i = 1; i <= 5; i++)
-                {
-                    uint a = GetPixel(dc, zone.Left + zone.Width * i / 6, zone.Bottom + 3);
-                    if (a != 0xffffffff)
-                        samples[count++] = (int)((a & 255) * .25 + ((a >> 8) & 255) * .65 + ((a >> 16) & 255) * .1);
-                }
-                Array.Sort(samples, 0, count);
-                return count < 3 ? -1 : samples[count / 2];
-            }
-            finally
-            {
-                ReleaseDC(IntPtr.Zero, dc);
-            }
-        }
-
-        public static int Occupancy(Screen s, IntPtr self)
-        {
-            var h = GetForegroundWindow();
             if (h == IntPtr.Zero || h == self || h == GetShellWindow() || !GetWindowRect(h, out var r) || Screen.FromHandle(h).DeviceName != s.DeviceName)
-                return 0;
+                return false;
             var sb = new System.Text.StringBuilder(100);
             GetClassName(h, sb, 100);
             if (sb.ToString() == "WorkerW" || sb.ToString() == "Progman" || sb.ToString().StartsWith("Shell_"))
-                return 0;
-            var b = s.Bounds;
-            if (r.l <= b.Left && r.t <= b.Top && r.r >= b.Right && r.b >= b.Bottom && (!IsZoomed(h) || r.b == b.Bottom))
-                return 2;
-            return IsZoomed(h) ? 1 : 0;
+                return false;
+            return CoversBounds(s.Bounds, r, IsZoomed(h));
         }
 
-        public static bool Frost(IntPtr handle, bool dark, int mode)
+        internal static bool CoversBounds(Rectangle screen, RECT window, bool maximized) =>
+            maximized || (window.l <= screen.Left && window.t <= screen.Top &&
+                          window.r >= screen.Right && window.b >= screen.Bottom);
+
+        [DllImport("dwmapi.dll")]
+        internal static extern int DwmFlush();
+
+        public static bool Frost(IntPtr handle)
         {
             // Windows composition is optional. Fall back to tinted per-pixel alpha if unavailable.
             IntPtr ptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Accent)));
@@ -149,10 +126,10 @@ namespace Noun
             {
                 var a = new Accent
                 {
-                    state = mode == 1 ? 0 : mode == 2 ? 3 : 4,
+                    state = 4,
                     // Include the window region in the backdrop clip, even on layered windows.
                     flags = 0x02 | 0x10,
-                    color = dark ? 0x88302114u : 0x75FFF4E8u
+                    color = 0x75FFF4E8u
                 };
                 Marshal.StructureToPtr(a, ptr, false);
                 var i = new Info
@@ -283,7 +260,15 @@ namespace Noun
         }
 
         public static string Percent(Window w, long now) => w.Valid(now) ? w.Left.ToString("0.#") + "%" : "—";
-        public static string Money(double? v) => v.HasValue ? "≈¥" + v.Value.ToString("0.00") : "≈¥ —";
+        // Keep ledger amounts in CNY and convert only for display.
+        public static string Money(Preferences p, double? cny, string prefix = "≈")
+        {
+            string label = prefix + p.T("¥", "$");
+            if (!cny.HasValue || (p.English && !(p.Fx > 0)))
+                return label + " —";
+            double value = p.English ? cny.Value / p.Fx : cny.Value;
+            return label + value.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+        }
         // Roslyn embeds /win32icon as group 32512. Load the matching DPI frame.
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern IntPtr LoadImage(IntPtr module, IntPtr name, uint type, int cx, int cy, uint flags);

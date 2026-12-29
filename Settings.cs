@@ -1,264 +1,581 @@
 using System;
-using System.Linq;
-using System.IO;
-using System.Windows.Forms;
-using System.Drawing;
 using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Drawing.Drawing2D;
+using System.Linq;
+using System.Windows.Forms;
 
 namespace Noun
 {
-    internal sealed class Settings : Form
+    internal sealed class Settings : DisplayForm
     {
-        Preferences p;
-        public string Before;
-        TabControl tabs = new TabControl();
-        TabPage page;
-        int y;
-        List<Action> save = new List<Action>();
-        string T(string a, string b) => p.T(a, b);
-        public Settings(Engine e, bool hotkey)
+        readonly Preferences p;
+        public readonly string Before;
+        internal event Action Changed;
+        event Action Translate;
+        void Localize(Action update) { Translate += update; update(); }
+
+        void Apply()
         {
-            p = e.P;
-            Before = p.Root;
-            Text = T("PULSE   设置", "PULSE   Settings");
-            Icon = Draw.Icon();
-            Font = new Font("Microsoft YaHei UI", 9);
-            AutoScaleDimensions = new SizeF(96, 96);
-            AutoScaleMode = AutoScaleMode.Dpi;
-            StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = MinimizeBox = false;
-            ClientSize = new Size(548, 508);
-            tabs.SetBounds(16, 15, 516, 430);
-            Controls.Add(tabs);
-            Tab(T("外观", "Display"));
-            Combo(T("语言", "Language"), new[] { "简体中文", "English" }, p.English ? 1 : 0, i => p.English = i == 1);
-            Combo(T("窗口形态", "Placement"), T("贴顶灵动岛|透明悬浮条|双环悬浮球|贴边隐藏|任务栏浮层|底部卡片", "Top notch|Floating strip|Dual rings|Edge reveal|Taskbar overlay|Bottom card").Split('|'), p.Style, i => p.Style = i);
-            Combo(T("常驻高度", "Height"), new[] { "22 px", "24 px", "26 px", "30 px" }, Array.IndexOf(new[] { 22, 24, 26, 30 }, p.Height), i => p.Height = new[] { 22, 24, 26, 30 }[i]);
-            Combo(T("玻璃", "Glass"), T("跟随系统|透明水晶|浅色磨砂|深色烟熏|背景自适应", "System|Clear|Frosted|Smoked|Adaptive").Split('|'), p.Theme, i => p.Theme = i);
-            Combo(T("布局", "Layout"), T("纯数字|双圆环|双进度线|预警时优先显示余额", "Numbers|Mini rings|Dual rails|Priority on alert").Split('|'), p.Layout, i => p.Layout = i);
-            var screens = Screen.AllScreens;
-            Combo(T("显示器", "Monitor"), new[] { T("跟随主屏", "Primary") }.Concat(screens.Select(a => a.DeviceName + "   " + a.Bounds.Width + " × " + a.Bounds.Height)).ToArray(), Array.FindIndex(screens, s => s.DeviceName == p.Monitor) + 1, i => p.Monitor = i <= 0 ? "" : screens[i - 1].DeviceName);
-            Combo(T("水平位置", "Alignment"), T("左|中|右", "Left|Center|Right").Split('|'), p.Align, i =>
+            try { Json.Save(Preferences.FileName, p); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                if (p.Align != i)
-                    p.Places.Remove(p.Monitor);
-                p.Align = i;
-            });
-            Check(T("窗口最大化时缩为 4 px 细条", "Collapse when maximized"), !p.NoShrink, x => p.NoShrink = !x);
-            Check(T("全屏游戏、视频及演示时隐藏", "Hide over fullscreen apps"), !p.ShowFull, x => p.ShowFull = !x);
-            LabelAt(hotkey ? T("Ctrl+Alt+N 显示或隐藏。可拖动悬浮条与双环。", "Ctrl+Alt+N toggles visibility. Drag the strip or rings.") : T("快捷键冲突，请通过托盘切换。", "Hotkey unavailable. Use tray."), 25);
-            Tab(T("显示项", "Fields"));
-            LabelAt(T("勾选常驻内容，选中一行后可调整顺序。", "Check fields to show. Select a row to move it."), 32);
-            var fields = new CheckedListBox
-            {
-                CheckOnClick = true,
-                BorderStyle = BorderStyle.FixedSingle
-            };
-            fields.SetBounds(18, y, 345, 290);
-            page.Controls.Add(fields);
-            string[] keys = T("5 小时估算余额|5 小时重置倒计时|5 小时剩余额度|周剩余额度|周重置倒计时|今日 Token|当前或最近任务 Token|近 10 秒 Token 均速|最近使用模型|任务状态|5 小时额度预计用尽时间", "5h value|5h countdown|5h quota|Weekly quota|Weekly countdown|Today’s tokens|Current or last task|10s tokens/s|Latest model|Task status|Estimated depletion").Split('|');
-            keys[0] = T("主金额（在估值页选择）", "Main value (see Value)");
-            int[] selected = p.Keys();
-            foreach (var i in selected.Concat(Enumerable.Range(0, keys.Length).Except(selected)))
-                fields.Items.Add(keys[i], selected.Contains(i));
-            void MoveRow(int d)
-            {
-                int i = fields.SelectedIndex, j = i + d;
-                if (i < 0 || j < 0 || j >= keys.Length)
-                    return;
-                bool chk = fields.GetItemChecked(i);
-                var val = fields.Items[i];
-                fields.Items.RemoveAt(i);
-                fields.Items.Insert(j, val);
-                fields.SetItemChecked(j, chk);
-                fields.SelectedIndex = j;
+                MessageBox.Show(this, T("设置已生效，但未能保存。", "Changes applied but could not be saved.") + Environment.NewLine + ex.Message, "PULSE");
             }
+            Changed?.Invoke();
+        }
+        readonly Color ink = Draw.C(0x163744), teal = Draw.C(0x08776e), muted = Draw.C(0x536d79);
+        readonly Panel main = new Panel(), sources = new Panel();
+        string T(string zh, string en) => p.T(zh, en);
 
-            ButtonAt(page, T("上移", "Up"), 378, 60, 93, () => MoveRow(-1));
-            ButtonAt(page, T("下移", "Down"), 378, 104, 93, () => MoveRow(1));
-            save.Add(() => p.Fields = string.Join(",", fields.CheckedItems.Cast<string>().Select(s => Array.IndexOf(keys, s))));
-            y += 300;
-            LabelAt(T("双环模式收起时固定显示双额度。", "The ring view always shows both quotas."), 44);
-            Tab(T("动效", "Motion"));
-            Combo(T("强度", "Intensity"), T("柔和|标准|强烈", "Soft|Normal|Strong").Split('|'), p.Power, i => p.Power = i);
-            Check(T("液面回摆", "Liquid rebound"), !p.NoWater, v => p.NoWater = !v);
-            Check(T("消耗时散开水滴", "Droplets on consumption"), !p.NoParticles, v => p.NoParticles = !v);
-            Check(T("微光脉动", "Soft pulse"), !p.NoPulse, v => p.NoPulse = !v);
-            Check(T("数字滚动", "Rolling balance"), !p.NoRoll, v => p.NoRoll = !v);
-            Check(T("悬停时平滑展开", "Animate hover"), !p.NoGrow, v => p.NoGrow = !v);
-            Check(T("重置微光与指针高光", "Reset and pointer highlights"), !p.NoGlint, v => p.NoGlint = !v);
-            Check(T("心电波形", "Pulse spike"), p.ECG, v => p.ECG = v);
-            Check(T("边缘流光", "Rim light"), p.Beam, v => p.Beam = v);
-            Check(T("临近重置时金额变色", "Color alerts"), !p.NoWarn, v => p.NoWarn = !v);
-            Check(T("橙红色预警时轻微呼吸", "Breathe on urgent alerts"), !p.NoBreath, v => p.NoBreath = !v);
-            Tab(T("估值", "Value"));
-            Combo(T("主金额", "Main value"), T("5 小时剩余估值|今日本机 Token 等值", "5h remaining|Local tokens today").Split('|'), p.TokenPrimary ? 1 : 0, i => p.TokenPrimary = i == 1);
-            Combo(T("估算方式", "Value mode"), T("API 等值 × 历史中位数|订阅月费分摊|自定义满额|最近一次 API 样本", "API / historical median|Monthly subscription|Custom value|Latest API sample").Split('|'), p.Pricing, i => p.Pricing = i);
-            Number(T("美元兑人民币", "CNY per USD"), p.Fx, x => p.Fx = x);
-            Number(T("自定义满额 ¥", "Custom 5h ¥"), p.Custom, x => p.Custom = x);
-            Number(T("每月订阅费 ¥", "Monthly fee ¥"), p.Month, x => p.Month = x);
-            Check(T("两次额度更新之间按 Token 预扣（API 模式）", "Estimate interim use in API modes"), !p.NoPredict, v => p.NoPredict = !v);
-            Check(T("任务结束后显示本次 API 等值", "Show API estimate on completion"), !p.NoToast, v => p.NoToast = !v);
-            Check(T("确认重置后记录上轮未用估值", "Record unused value at confirmed rollover"), !p.NoLoss, v => p.NoLoss = !v);
-            Check(T("仪表盘显示累计未用估值", "Show cumulative unused value"), !p.HideCost, v => p.HideCost = !v);
-            LabelAt(T("金额仅为估值。已取得 " + e.Data.Samples.Count + " 组校准样本。汇率与月费为可修改示例。未知模型不计价，云端或其他设备的活动可能影响准确度。", "Estimates only. " + e.Data.Samples.Count + " samples. Adjust example rates. Missing prices and remote usage can affect estimates."), 85);
-            Tab(T("数据源", "Sources"));
-            Check(T("通过官方 Codex App Server 更新账户额度", "Use Codex App Server for quota"), !p.DisableRpc, v => p.DisableRpc = !v);
-            Check(T("周、月及热图优先使用账户日汇总（如可用）", "Prefer account daily totals for week, month and heatmap"), p.AccountDays, v => p.AccountDays = v);
-            LabelAt(T("Codex 可执行文件（留空自动查找）", "Codex executable (blank for auto-detect)"), 28);
-            var exe = new TextBox
+        readonly Bitmap logo;
+        readonly bool shortcutAvailable;
+        readonly int footer;
+        const int PageWidth = 512;
+
+        public Settings(Engine e, bool hotkey, StartupShortcut startup = null)
+        {
+            SuspendLayout();
+            p = e.P;
+            startup = startup ?? new StartupShortcut();
+            shortcutAvailable = hotkey;
+            DoubleBuffered = true;
+            using (var icon = Draw.Icon(96)) logo = icon.ToBitmap();
+            Disposed += (o, a) => logo.Dispose();
+            Before = p.Root;
+            Localize(() => Text = T("PULSE   设置", "PULSE   Settings"));
+            Icon = Draw.Icon();
+
+            ForeColor = ink;
+            BackColor = Color.White;
+            MaximizeBox = MinimizeBox = false;
+
+            var screens = Screen.AllScreens;
+            int extra = screens.Length > 1 ? 51 : 0;
+            footer = 503 + extra;
+            ClientSize = new Size(PageWidth, footer + 72);
+            foreach (var page in new[] { main, sources })
             {
-                Text = p.Exe
+                page.SetBounds(0, 68, PageWidth, footer - 68);
+                page.BackColor = Color.Transparent;
+                page.Paint += (o, a) => PaintPage(a.Graphics, o == main, extra);
+                Controls.Add(page);
+            }
+            sources.Visible = false;
+            var close = ButtonAt(this, "", 459, 17, 34);
+            Localize(() => close.AccessibleName = T("关闭", "Close"));
+            CancelButton = close;
+            close.DialogResult = DialogResult.Cancel;
+            close.TabStop = false;
+            LabelAt(main, () => T("组件位置", "Widget position"), 24, 0, 410, 20).ForeColor = muted;
+            int previousStyle = p.Style;
+            string Styles()
+            {
+                string list = T("贴顶|悬浮|双环", "Top|Float|Rings");
+                if (previousStyle >= 3 && previousStyle <= 5)
+                    list += "|" + T("贴边|任务栏|底部", "Edge|Bar|Base").Split('|')[previousStyle - 3];
+                return list;
+            }
+            Choice(() => T("位置", "Position"), Styles, 28, Math.Min(p.Style, 3),
+                i => p.Style = i == 3 ? previousStyle : i, true);
+            Choice(() => T("语言", "Language"), () => "简体中文|English", 141, p.English ? 1 : 0, i =>
+            {
+                p.English = i == 1;
+                Translate();
+                Invalidate(true);
+            });
+            Choice(() => T("主金额", "Value"), () => T("额度剩余|今日 Token", "Quota left|Tokens today"),
+                192, p.TokenPrimary ? 1 : 0, i => p.TokenPrimary = i == 1);
+            ComboBox monitor = null;
+            if (extra > 0)
+            {
+                LabelAt(main, () => T("显示器", "Display"), 40, 243, 110, 34);
+                monitor = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+                monitor.SetBounds(214, 247, 258, 28);
+                monitor.Items.Add("");
+                Localize(() => monitor.Items[0] = T("跟随主屏", "Primary display"));
+                for (int i = 0; i < screens.Length; i++)
+                    monitor.Items.Add((i + 1) + "    " + screens[i].Bounds.Width + " × " + screens[i].Bounds.Height);
+                monitor.SelectedIndex = Array.FindIndex(screens, s => s.DeviceName == p.Monitor) + 1;
+                main.Controls.Add(monitor);
+                monitor.SelectionChangeCommitted += (s,a) =>
+                {
+                    if (monitor.SelectedIndex < 0) return;
+                    string name = monitor.SelectedIndex == 0 ? "" : screens[monitor.SelectedIndex-1].DeviceName;
+                    if (p.Monitor == name) return;
+                    p.Monitor = name;
+                    Apply();
+                };
+            }
+            var shrink = Check(main, () => T("最大化或全屏时收成细条", "Collapse on maximize or full screen"), 245 + extra, !p.NoShrink);
+            var marker = Check(main, () => T("显示剩余时间刻度点", "Show remaining time marker"), 296 + extra, !p.HideTimeMarker);
+            marker.Name = "TimeMarker";
+            shrink.CheckedChanged += (s,a) => { p.NoShrink = !shrink.Checked; Apply(); };
+            marker.CheckedChanged += (s,a) => { p.HideTimeMarker = !marker.Checked; Apply(); };
+            bool started = false, replaces = false;
+            var auto = Check(main, () => T("开机自启动", "Start at sign-in"), 347 + extra, false);
+            auto.Name = "AutoStart";
+            try
+            {
+                auto.Checked = started = startup.Enabled;
+                replaces = !started && startup.Registered;
+            }
+            catch (Exception) { auto.Enabled = false; }
+            void StartupLabel()
+            {
+                auto.Text = !auto.Enabled ? T("开机自启动（无法读取启动项）", "Start at sign-in (shortcut unavailable)")
+                    : replaces ? T("开机自启动（开启后替换旧路径）", "Start at sign-in (replaces previous path)")
+                    : T("开机自启动", "Start at sign-in");
+            }
+            Localize(StartupLabel);
+            auto.CheckedChanged += (s,a) =>
+            {
+                if (!auto.Enabled || auto.Checked == started) return;
+                try
+                {
+                    startup.Set(auto.Checked);
+                    started = auto.Checked;
+                    replaces = false;
+                    StartupLabel();
+                }
+                catch (Exception ex)
+                {
+                    auto.Checked = started;
+                    MessageBox.Show(this, T("无法更改开机自启动。", "Could not change startup.") + Environment.NewLine + ex.Message, "PULSE");
+                }
             };
-            exe.SetBounds(18, y, 345, 28);
-            page.Controls.Add(exe);
-            ButtonAt(page, T("浏览", "Browse"), 370, y - 4, 100, () =>
+
+            LabelAt(sources, () => T("数据源", "Sources"), 24, 0, 430, 28, true);
+            LabelAt(sources, () => T("留空时自动查找。只选择可信的官方 codex.exe。", "Leave blank for defaults. Use only the official codex.exe."), 24, 30, 465, 24).ForeColor = muted;
+            var rpc = Check(sources, () => T("从 Codex 账户更新额度", "Read quota from Codex"), 78, !p.DisableRpc);
+            var account = Check(sources, () => T("图表优先使用账户日汇总", "Prefer account daily totals in charts"), 129, p.AccountDays);
+            rpc.CheckedChanged += (s,a) => { p.DisableRpc = !rpc.Checked; Apply(); };
+            account.CheckedChanged += (s,a) => { p.AccountDays = account.Checked; Apply(); };
+            TextBox exe = null, home = null;
+            void PathSelected()
             {
-                using (var d = new OpenFileDialog
+                FinishPaths();
+                if (Before != p.Root) Close();
+            }
+            exe = PathField(() => T("程序", "CLI"), 188, p.Exe, true, PathSelected);
+            home = PathField(() => T("数据目录", "Home"), 239, p.Home, false, PathSelected);
+            var status = LabelAt(sources, () => e.RpcStatus, 40, 297, 432, 26);
+            status.ForeColor = muted;
+            var refresh = new Timer { Interval = 500 };
+            refresh.Tick += (s,a) => status.Text = e.RpcStatus;
+            sources.VisibleChanged += (s,a) => refresh.Enabled = sources.Visible;
+            Disposed += (s,a) => refresh.Dispose();
+            LabelAt(sources, () => T("会话文件 ", "Files ") + e.FileCount + T("   ·   跳过 ", "   ·   Skipped ") + e.Errors
+                + T("   ·   未计价 ", "   ·   Unpriced ") + e.UnknownCount, 40, 326, 432, 26).ForeColor = muted;
+            var more = ButtonAt(this, "", 22, footer + 18, 126);
+            more.ForeColor = teal;
+            more.TextAlign = ContentAlignment.MiddleLeft;
+            void Page(bool data)
+            {
+                sources.Visible = data;
+                main.Visible = !data;
+                more.Text = data ? T("‹  返回", "‹  Back") : T("数据源  ›", "Sources  ›");
+            }
+            Localize(() => Page(false));
+            // Only paths need an editing boundary. Never save a partial directory on each keystroke.
+            void FinishPaths()
+            {
+                string path = exe.Text.Trim(), root = home.Text.Trim();
+                if (path != p.Exe && path != "" && (!Path.IsPathRooted(path) || !File.Exists(path)
+                    || !Path.GetFileName(path).Equals("codex.exe", StringComparison.OrdinalIgnoreCase)))
                 {
-                    Filter = "Codex|codex.exe"
-                })
-                    if (d.ShowDialog() == DialogResult.OK)
-                        exe.Text = d.FileName;
-            });
-            y += 40;
-            LabelAt(T("Codex 数据目录（包含 sessions，留空用默认目录）", "Codex home (contains sessions, blank for default)"), 30);
-            var home = new TextBox
+                    exe.Text = path = p.Exe;
+                    MessageBox.Show(this, T("请选择有效的 codex.exe", "Select a valid codex.exe"));
+                }
+                if (root != p.Home && root != "" && (!Path.IsPathRooted(root) || !Directory.Exists(root)))
+                {
+                    home.Text = root = p.Home;
+                    MessageBox.Show(this, T("数据目录不存在", "Missing directory"));
+                }
+                if (path == p.Exe && root == p.Home) return;
+                p.Exe = path;
+                p.Home = root;
+                Apply();
+            }
+            more.Click += (s,a) =>
             {
-                Text = p.Home
+                if (sources.Visible) FinishPaths();
+                if (Before != p.Root) Close();
+                else Page(!sources.Visible);
             };
-            home.SetBounds(18, y, 345, 28);
-            page.Controls.Add(home);
-            ButtonAt(page, T("浏览", "Browse"), 370, y - 4, 100, () =>
+            FormClosing += (s,a) => { if (sources.Visible && a.CloseReason == CloseReason.UserClosing) FinishPaths(); };
+            foreach (var box in new[]{exe,home})
             {
-                using (var d = new FolderBrowserDialog())
-                    if (d.ShowDialog() == DialogResult.OK)
-                        home.Text = d.SelectedPath;
-            });
-            y += 39;
-            LabelAt(T("当前状态   ", "Status   ") + e.RpcStatus + "\r\n" + T("会话文件   ", "Files   ") + e.FileCount + T("    解析或读取错误   ", "    Skipped   ") + e.Errors + T("    未定价记录   ", "    Unpriced   ") + e.UnknownCount + "\r\n" + T("5 小时更新   ", "5h observed   ") + Stamp(e.Data.Five) + "\r\n" + T("周更新   ", "Week observed   ") + Stamp(e.Data.Week) + "\r\n" + e.Stored, 115);
-            LabelAt(T("星号表示额度超过 5 分钟未更新。修改数据目录会重新加载。只选择你信任的官方 codex.exe。", "* Quota age over 5 min. Changing home reloads PULSE. Choose only a trusted official codex.exe."), 57);
-            ButtonAt(this, T("取消", "Cancel"), 300, 457, 100, Close);
-            var ok = ButtonAt(this, T("保存", "Save"), 410, 457, 120, () =>
-            {
-                if (fields.CheckedItems.Count == 0)
+                box.KeyDown += (s,a) =>
                 {
-                    MessageBox.Show(T("至少选择一个常驻项", "Choose a field"));
-                    return;
-                }
-
-                if (exe.Text != "" && (!Path.IsPathRooted(exe.Text) || !File.Exists(exe.Text) || !Path.GetFileName(exe.Text).Equals("codex.exe", StringComparison.OrdinalIgnoreCase)))
-                {
-                    MessageBox.Show(T("请选择有效的 codex.exe", "Select a valid codex.exe"));
-                    return;
-                }
-
-                if (home.Text != "" && (!Path.IsPathRooted(home.Text) || !Directory.Exists(home.Text)))
-                {
-                    MessageBox.Show(T("数据目录不存在", "Missing directory"));
-                    return;
-                }
-
-                foreach (var set in save)
-                    set();
-                p.Exe = exe.Text;
-                p.Home = home.Text;
-                DialogResult = DialogResult.OK;
-                Close();
-            });
-            ok.BackColor = Draw.C(0x173750);
-            ok.ForeColor = Color.White;
-            ok.FlatStyle = FlatStyle.Flat;
-            AcceptButton = ok;
+                    if (a.KeyCode != Keys.Enter) return;
+                    a.SuppressKeyPress = true;
+                    PathSelected();
+                };
+            }
+            CaptureLayout(this);
+            PrepareDisplay(ClientSize);
+            ResumeLayout(true);
         }
 
-        string Stamp(Window w) => w.Seen > 0 ? Json.Local(w.Seen).ToString("yyyy-MM-dd HH:mm:ss") + (w.Official ? " · RPC" : " · JSONL") : "—";
-        Button ButtonAt(Control parent, string value, int x, int yy, int width, Action fn)
+        readonly Dictionary<Control, Rectangle> logical = new Dictionary<Control, Rectangle>();
+        Label headingLabel;
+        Font normalFont, headingFont;
+
+        void CaptureLayout(Control parent)
         {
-            var b = new Button
+            foreach (Control child in parent.Controls)
             {
-                Text = value
+                logical[child] = child.Bounds;
+                CaptureLayout(child);
+            }
+        }
+
+        protected override void LayoutContent(float scale)
+        {
+            // Rebuild from original coordinates so repeated monitor changes never compound rounding.
+            var oldNormal = normalFont;
+            var oldHeading = headingFont;
+            Font = normalFont = new Font("Microsoft YaHei UI", 12 * scale, GraphicsUnit.Pixel);
+            headingLabel.Font = headingFont = new Font("Microsoft YaHei UI", 18 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            oldNormal?.Dispose();
+            oldHeading?.Dispose();
+            int Px(int n) => (int)Math.Round(n * scale);
+            foreach (var item in logical)
+            {
+                var box = item.Value;
+                item.Key.Bounds = Rectangle.FromLTRB(Px(box.Left), Px(box.Top), Px(box.Right), Px(box.Bottom));
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                normalFont?.Dispose();
+                headingFont?.Dispose();
+            }
+        }
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            using (var path = Draw.Shape(0, 0, ClientSize.Width, ClientSize.Height, ClientSize.Width * 20f / PageWidth))
+                Region = new Region(path);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == 0x84 && m.Result == (IntPtr)1) // WM_NCHITTEST, HTCLIENT
+            {
+                var pt = PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
+                if (pt.Y < 68f * ClientSize.Width / PageWidth && pt.X < 450f * ClientSize.Width / PageWidth)
+                    m.Result = (IntPtr)2;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            Draw.Setup(g);
+            float scale = ClientSize.Width / (float)PageWidth;
+            var state = g.Save();
+            g.ScaleTransform(scale, scale);
+            using (var fill = new LinearGradientBrush(new Rectangle(0, 0, PageWidth, footer + 72), Draw.C(0xfbffff), Draw.C(0xebf3f9), 40f))
+                g.FillRectangle(fill, 0, 0, PageWidth + 2, footer + 74);
+            g.DrawImage(logo, 23, 20, 28, 28);
+            Draw.Text(g, "P U L S E", 59, 14, 100, 38, 17, ink, true);
+            Draw.Box(g, Draw.C(0xcfdee7), 155, 24, 1, 20);
+            Draw.Text(g, T("设置", "Settings"), 167, 14, 200, 38, 14, ink, true);
+            Draw.Box(g, Draw.C(0xdbe7ed), 22, footer, 468, 1);
+            g.Restore(state);
+        }
+
+        void PaintPage(Graphics g, bool primary, int extra)
+        {
+            Draw.Setup(g);
+            float scale = main.Width / (float)PageWidth;
+            var state = g.Save();
+            g.ScaleTransform(scale, scale);
+            void Rule(float y) => Draw.Box(g, Draw.C(0xe7eff3), 40, y, 432, 1);
+            if (primary)
+            {
+                Draw.Box(g, Color.White, 22, 133, 468, 255 + extra, 15);
+                for (int y = 184; y < 388 + extra; y += 51) Rule(y);
+                int top = 388 + extra;
+                string hint = shortcutAvailable ? T("显示或隐藏组件", "Show or hide widget")
+                    : T("快捷键已占用，单击托盘图标切换显示", "Shortcut in use. Click the tray icon to toggle.");
+                Draw.Text(g, hint, 38, top, 440, 46, 12, muted);
+                if (shortcutAvailable)
+                {
+                    int x = 348;
+                    foreach (string key in new[] { "Ctrl", "Alt", "N" })
+                    {
+                        int width = key == "N" ? 23 : 33;
+                        Draw.Box(g, Draw.C(0xdce7ed), x, top + 12, width, 23, 5);
+                        Draw.Box(g, Color.White, x + 1, top + 13, width - 2, 20, 4);
+                        Draw.Text(g, key, x, top + 11, width, 23, 11, muted, true, 1);
+                        if (key != "N") Draw.Text(g, "+", x + width, top + 11, 17, 23, 12, muted, false, 1);
+                        x += width + 17;
+                    }
+                }
+            }
+            else
+            {
+                Draw.Box(g, Color.White, 22, 67, 468, 102, 15);
+                Rule(118);
+                Draw.Box(g, Color.White, 22, 179, 468, 103, 15);
+                Rule(230);
+            }
+            g.Restore(state);
+        }
+
+        Label LabelAt(Control page, Func<string> text, int x, int y, int w, int h, bool heading = false)
+        {
+            var label = new Label { BackColor = Color.Transparent, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, UseMnemonic = false };
+            Localize(() => label.Text = text());
+            page.Controls.Add(label);
+            if (heading) headingLabel = label;
+            label.SetBounds(x, y, w, h);
+            return label;
+        }
+
+        // Flat WinForms buttons may reuse a buffer without painting transparent corners.
+        static void PaintBackdrop(Control control, Graphics g)
+        {
+            var form = control.FindForm();
+            if (form == null) { g.Clear(Color.White); return; }
+            int x = 0, y = 0;
+            for (var c = control; c != form; c = c.Parent)
+            {
+                x += c.Left;
+                y += c.Top;
+            }
+            var bounds = new Rectangle(-x, -y, form.ClientSize.Width, form.ClientSize.Height);
+            using (var brush = new LinearGradientBrush(bounds, Draw.C(0xfbffff), Draw.C(0xebf3f9), 40f))
+                g.FillRectangle(brush, control.ClientRectangle);
+        }
+
+        sealed class Segment : RadioButton
+        {
+            public int Position = -1;
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                Draw.Setup(g);
+                bool hover = ClientRectangle.Contains(PointToClient(Cursor.Position));
+                if (Position >= 0) PaintBackdrop(this, g);
+                float k = Height / (Position < 0 ? 29f : 91f);
+                g.ScaleTransform(k, k);
+                float w = Width / k;
+                if (Position < 0)
+                {
+                    g.Clear(Draw.C(0xebf1f5));
+                    if (Checked || hover) Draw.Box(g, Checked ? Color.White : Draw.C(0xf5fbff), 0, 0, w, 29, 8);
+                    Draw.Text(g, Text, 0, 0, w, 29, 12, ForeColor, Checked, 1);
+                }
+                else
+                {
+                    using (var path = Draw.Shape(.5f, .5f, w - 1, 90, 13))
+                    using (var fill = new LinearGradientBrush(new RectangleF(0, 0, w, 91),
+                        Checked ? Draw.C(0xd8f6ef) : Color.White, Checked ? Draw.C(0xecfaf7) : Draw.C(0xfafdff), 30f))
+                    using (var border = new Pen(Checked || hover ? Draw.C(0x78cfc1) : Color.White))
+                    {
+                        g.FillPath(fill, path);
+                        g.DrawPath(border, path);
+                    }
+                    Draw.Text(g, Text, 0, 60, w, 25, 12, ForeColor, Checked, 1);
+                    float x = w / 2 - 30 - (w < 125 ? 5 : 0);
+                    using (var path = Draw.Shape(x, 15, 60, 35, 5))
+                    using (var pen = new Pen(Checked ? Draw.C(0x07877e) : Draw.C(0x6483a0), 1.5f))
+                    {
+                        g.FillPath(Brushes.White, path);
+                        g.DrawPath(pen, path);
+                        g.DrawLine(pen, x + 30, 50, x + 30, 55);
+                        g.DrawLine(pen, x + 20, 55, x + 40, 55);
+                        if (Position == 2)
+                        {
+                            pen.Width = 2.3f;
+                            pen.Color = Draw.C(0x6089bd);
+                            g.DrawArc(pen, x + 20, 22, 20, 20, -90, 285);
+                            pen.Color = Draw.C(0x0a988a);
+                            g.DrawArc(pen, x + 24, 26, 12, 12, -90, 215);
+                        }
+                        else if (Position == 3)
+                            Draw.Box(g, pen.Color, x, 23, 5, 19);
+                        else
+                            Draw.Box(g, Checked ? Draw.C(0x09877b) : Draw.C(0x6089bd), x + 12,
+                                Position == 0 ? 15 : Position == 1 ? 29 : 43, 36, 7, 3);
+                        if (Checked)
+                        {
+                            Draw.Box(g, Draw.C(0x0a9082), w - 25, 9, 16, 16, 8);
+                            pen.Width = 1.5f;
+                            pen.Color = Color.White;
+                            g.DrawLines(pen, new[] { new PointF(w - 21, 17), new PointF(w - 18, 20), new PointF(w - 13, 14) });
+                        }
+                    }
+                }
+                g.ResetTransform();
+                if (Focused && ShowFocusCues)
+                    ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -4, -4));
+            }
+        }
+
+        void Choice(Func<string> title, Func<string> options, int y, int selected, Action<int> change, bool cards = false)
+        {
+            if (!cards) LabelAt(main, title, 40, y, 150, 35);
+            var group = new Panel { BackColor = Color.Transparent };
+            if (!cards) group.Paint += (s, a) =>
+            {
+                Draw.Setup(a.Graphics);
+                Draw.Box(a.Graphics, Draw.C(0xebf1f5), 0, 0, group.Width, group.Height, group.Height * .28f);
             };
-            b.SetBounds(x, yy, width, 33);
-            b.Click += (o, a) => fn();
-            parent.Controls.Add(b);
+            group.SetBounds(cards ? 22 : 214, y, cards ? 468 : 258, cards ? 91 : 35);
+            main.Controls.Add(group);
+            var names = options().Split('|');
+            var items = new RadioButton[names.Length];
+            for (int i = 0; i < names.Length; i++)
+            {
+                var b = items[i] = new Segment {
+                    Position = cards ? (i == 3 ? p.Style : i) : -1, BackColor = Color.Transparent,
+                    Appearance = Appearance.Button, Text = names[i], FlatStyle = FlatStyle.Flat,
+                    TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Hand
+                };
+                if (cards)
+                {
+                    int left = i * 478 / names.Length;
+                    b.SetBounds(left, 0, (i + 1) * 478 / names.Length - left - 10, 91);
+                }
+                else b.SetBounds(3 + 126 * i, 3, 126, 29);
+                b.FlatAppearance.BorderSize = 0;
+                b.ForeColor = muted;
+                b.CheckedChanged += (s, a) => b.ForeColor = b.Checked ? teal : muted;
+                group.Controls.Add(b);
+                b.Checked = i == Math.Max(0, selected);
+            }
+            Localize(() =>
+            {
+                group.AccessibleName = title();
+                var labels = options().Split('|');
+                for (int i=0; i<items.Length; i++) items[i].Text = labels[i];
+            });
+            foreach (var item in items)
+                item.CheckedChanged += (s,a) =>
+                {
+                    if (!item.Checked) return;
+                    change(Array.IndexOf(items,item));
+                    Apply();
+                };
+        }
+
+        sealed class Switch : CheckBox
+        {
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                Draw.Setup(g);
+                g.Clear(Color.White);
+                float h = Height * .65f, w = h * 1.85f, y = (Height - h) / 2, r = h * .13f;
+                Draw.Box(g, Draw.C(Checked ? 0x0b9486 : 0xb9c7cd), Width - w, y, w, h, h / 2);
+                Draw.Box(g, Color.White, Width - (Checked ? h : w) + r, y + r, h - 2*r, h - 2*r, h / 2);
+                var area = new Rectangle(0, 0, Width - (int)w - 8, Height);
+                TextRenderer.DrawText(g, Text, Font, area, ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                if (Focused && ShowFocusCues)
+                    ControlPaint.DrawFocusRectangle(g, area);
+            }
+        }
+
+        CheckBox Check(Control page, Func<string> title, int y, bool value)
+        {
+            var box = new Switch { Checked = value, Cursor = Cursors.Hand, BackColor = Color.White };
+            Localize(() => box.Text = title());
+            box.SetBounds(40, y, 432, 31);
+            page.Controls.Add(box);
+            return box;
+        }
+
+        sealed class ActionButton : Button
+        {
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                Draw.Setup(g);
+                bool hover = ClientRectangle.Contains(PointToClient(Cursor.Position));
+                if (Parent is Settings) PaintBackdrop(this, g);
+                else g.Clear(Color.White);
+                float k = Height / 34f, w = Width / k;
+                g.ScaleTransform(k, k);
+                if (Text.Length == 0)
+                {
+                    if (hover) Draw.Box(g, Draw.C(0xd93d48), 0, 0, w, 34, 9);
+                    using (var pen = new Pen(hover ? Color.White : Draw.C(0x486477), 1.5f))
+                    {
+                        g.DrawLine(pen, 12, 12, 22, 22);
+                        g.DrawLine(pen, 12, 22, 22, 12);
+                    }
+                }
+                else if (TextAlign == ContentAlignment.MiddleLeft)
+                {
+                    if (hover) Draw.Box(g, Draw.C(0xdff3ef), 0, 0, w, 34, 9);
+                    if (Text[0] != '‹')
+                    using (var pen = new Pen(ForeColor, 1.4f))
+                    {
+                        g.DrawEllipse(pen, 4, 10, 13, 5);
+                        g.DrawLine(pen, 4, 12, 4, 22);
+                        g.DrawLine(pen, 17, 12, 17, 22);
+                        g.DrawArc(pen, 4, 15, 13, 5, 0, 180);
+                        g.DrawArc(pen, 4, 19, 13, 5, 0, 180);
+                    }
+                    Draw.Text(g, Text, Text[0] == '‹' ? 4 : 23, 0, w - 24, 34, 13, ForeColor, true);
+                }
+                else
+                {
+                    Draw.Box(g, Draw.C(hover ? 0xdceced : 0xfafcfe), 0, 0, w, 34, 10);
+                    Draw.Text(g, Text, 0, 0, w, 34, 12, ForeColor, true, 1);
+                }
+                g.ResetTransform();
+                if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -4, -4));
+            }
+        }
+
+        Button ButtonAt(Control page, string title, int x, int y, int w)
+        {
+            var b = new ActionButton { Text = title, FlatStyle = FlatStyle.Flat, BackColor = Color.Transparent, Cursor = Cursors.Hand };
+            b.FlatAppearance.BorderSize = 0;
+            b.SetBounds(x, y, w, 34);
+            page.Controls.Add(b);
             return b;
         }
 
-        void Tab(string name)
+        TextBox PathField(Func<string> title, int y, string path, bool file, Action selected)
         {
-            page = new TabPage(name)
+            LabelAt(sources, title, 40, y, 74, 34);
+            var box = new TextBox { Text = path };
+            Localize(() => box.AccessibleName = title());
+            box.SetBounds(116, y + 5, 265, 26);
+            sources.Controls.Add(box);
+            var browse = ButtonAt(sources, "", 392, y, 80);
+            Localize(() => browse.Text = T("浏览", "Browse"));
+            browse.Click += (s, a) =>
             {
-                BackColor = Color.White,
-                AutoScroll = true
+                if (file)
+                {
+                    using (var d = new OpenFileDialog { Filter = "Codex|codex.exe" })
+                        if (d.ShowDialog(this) == DialogResult.OK) { box.Text = d.FileName; selected(); }
+                }
+                else
+                {
+                    using (var d = new FolderBrowserDialog())
+                        if (d.ShowDialog(this) == DialogResult.OK) { box.Text = d.SelectedPath; selected(); }
+                }
             };
-            tabs.TabPages.Add(page);
-            y = 15;
-        }
-
-        void LabelAt(string s, int h)
-        {
-            var b = new Label
-            {
-                Text = s,
-                ForeColor = Draw.C(0x40566c)
-            };
-            b.SetBounds(18, y, 451, h);
-            page.Controls.Add(b);
-            y += h;
-        }
-
-        void Pair(string s, Control c)
-        {
-            var label = new Label
-            {
-                Text = s
-            };
-            label.SetBounds(19, y + 3, 152, 28);
-            page.Controls.Add(label);
-            c.SetBounds(171, y, 294, 26);
-            page.Controls.Add(c);
-            y += 36;
-        }
-
-        void Combo(string s, string[] vals, int at, Action<int> put)
-        {
-            var b = new ComboBox
-            {
-                DropDownStyle = ComboBoxStyle.DropDownList
-            };
-            b.Items.AddRange(vals);
-            b.SelectedIndex = Math.Min(vals.Length - 1, Math.Max(0, at));
-            Pair(s, b);
-            save.Add(() => put(b.SelectedIndex));
-        }
-
-        void Check(string s, bool v, Action<bool> put)
-        {
-            var b = new CheckBox
-            {
-                Text = s,
-                Checked = v
-            };
-            b.SetBounds(19, y, 446, 26);
-            page.Controls.Add(b);
-            save.Add(() => put(b.Checked));
-            y += 30;
-        }
-
-        void Number(string s, double val, Action<double> put)
-        {
-            var b = new NumericUpDown
-            {
-                Minimum = .01m,
-                Maximum = 100000,
-                DecimalPlaces = 2,
-                Increment = .1m,
-                Value = (decimal)Math.Max(.01, Math.Min(100000, val))
-            };
-            Pair(s, b);
-            save.Add(() => put((double)b.Value));
+            return box;
         }
     }
 }
