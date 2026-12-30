@@ -17,6 +17,8 @@ namespace Noun
                 {
                     check.Stop();
                     var dialog = Application.OpenForms.OfType<Settings>().Single();
+                    if ((GetWindowLong(dialog.Handle, -20) & 0x02000000) == 0)
+                        throw new InvalidDataException("Settings must composite child controls on first paint");
                     var page = dialog.Controls.OfType<Panel>().Single(x => x.Visible);
                     var groups = page.Controls.OfType<Panel>().OrderBy(g => g.Top).ToArray();
                     var cards = groups[0].Controls.OfType<RadioButton>().ToArray();
@@ -24,7 +26,14 @@ namespace Noun
                     cards[2].PerformClick();
                     if (!dialog.Visible || !Presented || Width != Height || p.Style != 2 ||
                         Json.Load<Preferences>(Preferences.FileName).Style != 2)
-                        throw new InvalidDataException("Widget did not switch to rings immediately");
+                        throw new InvalidDataException($"Ring switch failed: visible={dialog.Visible}, presented={Presented}, size={Size}, style={p.Style}, hover={inside}");
+                    foreach (int index in new[] { 3, 4 })
+                    {
+                        cards[index].PerformClick();
+                        if (!Presented || p.Style != index + 3 || Width <= Height ||
+                            Json.Load<Preferences>(Preferences.FileName).Style != p.Style)
+                            throw new InvalidDataException("Live gauge selection failed");
+                    }
                     languages[1].PerformClick();
                     if (!dialog.Text.Contains("Settings") || cards[0].Text != "Top" || !p.English)
                         throw new InvalidDataException("Settings language did not change in place");
@@ -36,9 +45,12 @@ namespace Noun
                 check.Start();
                 Options();
                 if (!done) throw new InvalidDataException("Live widget restoration failed");
-                Console.WriteLine("Settings: live rings, language and dock verified");
+                Console.WriteLine("Settings: live rings, flow, arc, language and dock verified");
             }
         }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern int GetWindowLong(IntPtr window, int index);
 
         internal void CheckWidgetMenu()
         {
@@ -212,6 +224,9 @@ namespace Noun
             };
             if (args.Length == 0)
             {
+                // Keep the synthetic widget clear of the pointer during geometry assertions.
+                var bounds = Screen.PrimaryScreen.Bounds;
+                p.Align = Cursor.Position.X < bounds.Left + bounds.Width / 2 ? 2 : 0;
                 try { WelcomeCycle(p); } catch(Exception ex) { Console.WriteLine(ex.Message); return 1; }
                 var weekly = new Engine(p, true);
                 weekly.Data.WeeklyOnly = true;

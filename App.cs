@@ -12,7 +12,7 @@ using static Noun.Draw;
 [assembly: AssemblyTitle("PULSE")]
 [assembly: AssemblyProduct("PULSE")]
 [assembly: AssemblyDescription("PULSE Desktop for Windows 11")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 namespace Noun
 {
     static class App
@@ -56,6 +56,16 @@ namespace Noun
         long lastMs, lastTime;
         bool immediate = true, finished;
         long retryFive, retryWeek;
+        long retryAt;
+        int backoff;
+
+        public void Failed(long ms)
+        {
+            backoff = backoff == 0 ? 5000 : Math.Min(backoff * 2, 60000);
+            retryAt = ms + backoff;
+        }
+
+        public void Succeeded() { retryAt = 0; backoff = 0; }
 
         public void Refresh() => immediate = true;
         public void Observe(PointData row, long now)
@@ -71,7 +81,8 @@ namespace Noun
             bool week = data.Week.End > lastTime && data.Week.End <= now;
             bool pending = (retryFive > 0 && data.Five.End == retryFive)
                         || (retryWeek > 0 && data.Week.End == retryWeek);
-            if (!immediate && !five && !week && !(finished && elapsed >= 10000)
+            if (!immediate && !five && !week && retryAt > ms) return false;
+            if (!immediate && !five && !week && retryAt == 0 && !(finished && elapsed >= 10000)
                 && !(pending && elapsed >= 15000)
                 && elapsed < (active ? 30000 : 300000))
                 return false;
@@ -80,6 +91,7 @@ namespace Noun
             retryFive = five ? data.Five.End : 0;
             retryWeek = week ? data.Week.End : 0;
             immediate = finished = false;
+            retryAt = 0;
             lastMs = ms;
             lastTime = now;
             return true;
@@ -113,12 +125,80 @@ namespace Noun
         public float Debit(long ms) => 1 - Clamp((ms - lastDebit) / 1350d);
     }
 
+    // One outstanding compositor wait per window. A stalled desktop can still use its UI timer.
+    internal sealed class FrameClock
+    {
+        bool pending;
+        long requested;
+        public bool TimerDue => !pending || Stopwatch.GetTimestamp() - requested >= Stopwatch.Frequency / 25;
+
+        public async void Request(Action render)
+        {
+            if (pending) return;
+            pending = true;
+            requested = Stopwatch.GetTimestamp();
+            int result = await Task.Run(() => Win.DwmFlush());
+            if (result != 0 || Stopwatch.GetTimestamp() - requested < Stopwatch.Frequency / 500)
+                await Task.Delay(12);
+            pending = false;
+            render();
+        }
+    }
+
+    internal sealed class HoverMotion
+    {
+        float from, goal;
+        double start, duration;
+
+        internal float Step(float current, float next, double now, bool instant)
+        {
+            if (instant || current == next)
+            {
+                goal = next;
+                duration = 0;
+                return next;
+            }
+            if (goal != next || duration == 0)
+            {
+                from = current;
+                goal = next;
+                start = now;
+                // Ease back from the visible size when the pointer reverses mid-transition.
+                duration = (next > current ? 300 : 245) * Math.Sqrt(Math.Abs(next - current));
+            }
+            float t = Clamp((now - start) / duration);
+            return t >= 1 ? goal : from + (goal - from) * Painter.Ease(t);
+        }
+    }
+
+    // Retarget from the value on screen. Missing data never interpolates through zero.
+    internal sealed class QuotaMotion
+    {
+        double start = -1, target = -1;
+        double since;
+        internal double Value { get; private set; } = -1;
+        internal bool Step(double next, double now)
+        {
+            bool changed = target != next;
+            if (changed)
+            {
+                start = Value < 0 || next < 0 ? next : Value;
+                target = next;
+                since = now;
+            }
+            float t = Clamp((now - since) / 770);
+            Value = t >= 1 ? target : start + (target - start) * Painter.Ease(t);
+            return changed || (start != target && t < 1);
+        }
+    }
+
     internal sealed partial class Host : Form
     {
         internal bool Presented, Restart;
         readonly Preferences p;
         readonly Engine e;
         readonly Painter art;
+        Bitmap surface;
         readonly LogReader reader;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly Icon logo = Draw.Icon();
@@ -134,7 +214,11 @@ namespace Noun
         StripActivity activity = new StripActivity();
         readonly ExhaustionCue cue = new ExhaustionCue();
         long lastCheck = -3000, lastPaint = -3000, lastScan = -3000, rollTime = -2000, resetTime = -2000;
-        bool collapsed, awaitingFrame;
+        bool collapsed, wasAnimating;
+        readonly FrameClock frames = new FrameClock();
+        readonly HoverMotion hoverMotion = new HoverMotion();
+        readonly QuotaMotion primary = new QuotaMotion(), weekly = new QuotaMotion();
+        float pointerTarget = .5f;
         IntPtr foreground;
         double lastStepTime;
         bool hidden, drag, hold, inside, query, closing, hotkey, forcePaint = true;
@@ -142,7 +226,6 @@ namespace Noun
         Point start, orig;
         Point? stripPointer;
         double? lastValue;
-        double target = -1, initial = -1;
         Dashboard dash;
         ContextMenuStrip menu;
         string cli;
@@ -189,7 +272,7 @@ namespace Noun
             frame.Tick += (s, a) =>
             {
                 // Don't interleave a timer tick with a pending compositor frame.
-                if (!awaitingFrame || watch.Elapsed.TotalMilliseconds - lastStepTime >= 50)
+                if (frames.TimerDue)
                     Tick();
             };
             MouseEnter += (s, a) => frame.Interval = 15;
@@ -206,8 +289,8 @@ namespace Noun
 
                 if (art.Hover && !p.NoGlint)
                 {
-                    art.Pointer = Clamp(m.X / (double)Math.Max(1, Width));
-                    forcePaint = true;
+                    pointerTarget = Clamp(m.X / (double)Math.Max(1, Width));
+                    if (!drag && !closing) frames.Request(NextFrame);
                 }
             };
             MouseDown += (s, m) =>
@@ -313,6 +396,7 @@ namespace Noun
             tray.Dispose();
             menu?.Dispose();
             art.Dispose();
+            surface?.Dispose();
             logo.Dispose();
             if (hotkey)
                 Win.UnregisterHotKey(Handle, 201);
@@ -375,6 +459,9 @@ namespace Noun
                     if (disabled != p.DisableRpc || days != p.AccountDays || exe != p.Exe)
                     {
                         sourceRevision++;
+                        syncId++;
+                        query = false;
+                        if (!disabled && (exe != p.Exe || e.Previewing)) SwitchAccount("");
                         if (disabled != p.DisableRpc)
                         {
                             cue.Reset();
@@ -480,6 +567,8 @@ namespace Noun
             activity.Observe(row, e.Data.MainWindow(), live, now, ms);
             cue.Observe(row, e.Data, live, now, ms, p.AnimationMode());
             if (hidden || drag || closing) cue.Cancel();
+            // Start the ripple on the next composition pass instead of losing up to 160 ms to idle polling.
+            else if (live && welcome == null && IsHandleCreated) frames.Request(NextFrame);
         }
 
         async void Scan()
@@ -541,76 +630,121 @@ namespace Noun
         void SwitchAccount(string key)
         {
             if (!e.SelectAccount(key)) return;
+            ResetAccountView();
+        }
+
+        void ResetAccountView()
+        {
             cue.Reset();
             activity = new StripActivity();
-            target = initial = art.Level = -1;
+            primary.Step(-1, 0);
+            weekly.Step(-1, 0);
+            art.Level = art.WeekLevel = -1;
             lastValue = null;
             resetTime = -2000;
             dash?.Invalidate();
             forcePaint = true;
         }
 
+        int syncId;
         async void RefreshQuota()
         {
-            int revision = sourceRevision;
+            int revision = sourceRevision, id = ++syncId;
+            long stamp = loginStamp;
+            bool published = false;
+            bool Current() => !closing && !p.DisableRpc && id == syncId && revision == sourceRevision
+                && stamp == loginStamp && stamp == LoginStamp();
+            void Failed(string status)
+            {
+                SwitchAccount("");
+                e.CloudDays.Clear();
+                e.RpcStatus = status;
+                quota.Failed(watch.ElapsedMilliseconds);
+            }
+            void Publish(PointData data)
+            {
+                SwitchAccount(data.AccountKey);
+                long old = e.LastReset;
+                AcceptObservation(data, true, Json.Now);
+                if (old != e.LastReset) resetTime = watch.ElapsedMilliseconds;
+                e.LastSync = Json.Now;
+                e.RpcStatus = data.AccountKey.Length > 0 ? T("官方接口已同步 · 账号独立校准", "Account synced · separate calibration")
+                    : T("无法识别账号 · 等待重试", "Unknown account · retrying");
+                e.Persist();
+                if (e.Stored.Length > 0) e.RpcStatus = e.Stored;
+                if (data.AccountKey.Length > 0) quota.Succeeded();
+                else quota.Failed(watch.ElapsedMilliseconds);
+                published = true;
+                query = false;
+                forcePaint = true;
+            }
             query = true;
             try
             {
                 if (p.DisableRpc)
                 {
+                    quota.Succeeded();
                     e.RpcStatus = T("仅日志", "Logs only");
                     return;
                 }
 
                 string found = cli ?? await Task.Run(() => Rpc.Find(p));
-                if (revision != sourceRevision || closing) return;
+                if (!Current()) return;
                 cli = found;
                 if (cli == null)
                 {
-                    SwitchAccount("");
-                    e.RpcStatus = T("未找到 codex.exe · 本地日志", "No codex.exe · local logs");
+                    Failed(T("未找到 codex.exe · 本地日志", "No codex.exe · local logs"));
                     return;
                 }
 
                 string current = cli;
                 string home = p.Root;
-                long stamp = loginStamp;
-                var data = await Task.Run(() => Rpc.Query(current, home, p.AccountDays));
-                if (revision != sourceRevision || current != cli || p.DisableRpc || stamp != loginStamp || stamp != LoginStamp())
-                    return;
-                if (closing)
-                    return;
-                if (data != null)
+                bool days = p.AccountDays;
+                var identity = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var verified = new TaskCompletionSource<PointData>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var worker = Task.Run(() => Rpc.Query(current, home, days, 20000,
+                    key => identity.TrySetResult(key), row => verified.TrySetResult(row)));
+                // Keep all state transitions on the UI thread, including early cache display.
+                if (await Task.WhenAny(identity.Task, worker) == identity.Task && Current())
                 {
-                    SwitchAccount(data.AccountKey);
-                    e.CloudDays = data.Days ?? new System.Collections.Generic.Dictionary<DateTime, long>();
-                    long old = e.LastReset;
-                    AcceptObservation(data, true, Json.Now);
-                    if (old != e.LastReset)
-                        resetTime = watch.ElapsedMilliseconds;
-                    e.LastSync = Json.Now;
-                    e.RpcStatus = data.AccountKey.Length > 0 ? T("官方接口已同步 · 账号独立校准", "Account synced · separate calibration")
-                        : T("无法识别账号 · 校准暂停", "Unknown account · calibration paused");
-                    e.Persist();
-                    if (e.Stored.Length > 0) e.RpcStatus = e.Stored;
+                    string key = await identity.Task;
+                    if (!e.MatchesAccount(key))
+                    {
+                        SwitchAccount("");
+                        if (e.PreviewAccount(key, Json.Now))
+                        {
+                            ResetAccountView();
+                            e.RpcStatus = T("已加载账号缓存 · 同步中", "Account cache · syncing");
+                            frames.Request(NextFrame);
+                        }
+                    }
                 }
-                else
+                if (await Task.WhenAny(verified.Task, worker) == verified.Task && Current())
+                    Publish(await verified.Task);
+                var data = await worker;
+                if (!Current()) return;
+                if (data == null)
                 {
-                    SwitchAccount("");
-                    e.CloudDays.Clear();
-                    e.RpcStatus = T("账户查询无数据 · 本地日志", "No account result · logs");
+                    Failed(T("账户查询无数据 · 等待重试", "Account unavailable · retrying"));
+                    return;
+                }
+                if (!published) Publish(data);
+                if (days && data.Days != null && e.MatchesAccount(data.AccountKey))
+                {
+                    e.CloudDays = data.Days;
+                    e.Revision++;
+                    dash?.Invalidate();
                 }
             }
             catch
             {
-                if (revision != sourceRevision || closing) return;
-                if (!p.DisableRpc) SwitchAccount("");
-                e.CloudDays.Clear();
-                e.RpcStatus = T("查询失败 · 本地日志", "Account unavailable · logs");
+                if (!Current() || published) return;
+                cli = null;
+                Failed(T("查询失败 · 等待重试", "Account unavailable · retrying"));
             }
             finally
             {
-                query = false;
+                if (id == syncId) query = false;
                 forcePaint = true;
             }
         }
@@ -627,6 +761,8 @@ namespace Noun
                 {
                     case 1:
                     case 2:
+                    case 6:
+                    case 7:
                     case 5:
                         if (p.Places.TryGetValue(screen.DeviceName, out var xy) && xy.Length >= 2)
                         {
@@ -650,21 +786,13 @@ namespace Noun
                 }
             }
 
-            bool floating = !collapsed && (p.Style == 1 || p.Style == 2 || p.Style == 5);
+            bool floating = !collapsed && (p.Style == 1 || art.GaugeLayout || p.Style == 5);
             return DisplayLayout.Within(floating ? a : b, new Size(w, h), new Point(x, y));
         }
 
-        // Wait off the UI thread while painting. Keep the timer as a fallback for remote desktops.
-        async void NextFrame()
+        void NextFrame()
         {
-            awaitingFrame = true;
-            double startTime = watch.Elapsed.TotalMilliseconds;
-            int result = await Task.Run(() => Win.DwmFlush());
-            if (closing) return;
-            if (result != 0 || watch.Elapsed.TotalMilliseconds - startTime < 2)
-                await Task.Delay(12);
-            awaitingFrame = false;
-            if (!closing && !hidden && !drag) Tick();
+            if (!closing && !hidden && !drag && !IsDisposed) Tick();
         }
 
         void Tick()
@@ -681,6 +809,8 @@ namespace Noun
                     if (stamp != loginStamp)
                     {
                         loginStamp = stamp;
+                        syncId++;
+                        query = false;
                         SwitchAccount("");
                         quota.Refresh();
                     }
@@ -688,7 +818,7 @@ namespace Noun
                 Scan();
             }
 
-            if (e.Ready && !query && quota.Start(ms, n, e.Active, e.Data))
+            if (!query && quota.Start(ms, n, e.Active, e.Data))
                 RefreshQuota();
             if (ms - lastCheck >= 630 || screen == null)
             {
@@ -743,21 +873,20 @@ namespace Noun
             if (hold)
                 goal = zoom;
             double now = watch.Elapsed.TotalMilliseconds;
-            float stride = (float)Math.Min(34, now - lastStepTime) / (goal > zoom ? 300f : 245f);
+            double dt = Math.Min(34, now - lastStepTime);
             lastStepTime = now;
             bool grow = zoom != goal;
-            if (grow)
-                zoom = p.NoGrow ? goal : zoom < goal ? Math.Min(1, zoom + stride) : Math.Max(0, zoom - stride);
+            zoom = hoverMotion.Step(zoom, goal, now, p.NoGrow);
             if (inside || hold || zoom > 0 || menu.Visible || (!strip && p.Style != 0))
                 cue.Cancel();
             float extent = cue.Layout(strip, p.NoGrow || inside || zoom > 0 || hold, n, ms);
             bool moving = strip && extent > 0 && extent < 1;
             bool mini = strip && extent == 0 && zoom == 0;
-            float u = Painter.Ease(zoom);
+            float u = zoom;
             art.CueDocked = strip && extent > 0;
             art.CompactOpacity = moving ? Painter.Ease(Clamp((extent - .55f)/.45f)) : 1;
-            int baseW = p.Style == 2 && !art.CueDocked ? 58 : Math.Max(p.Layout == 3 ? 202 : 160, art.Desired());
-            int baseH = art.CueDocked ? p.Height : p.Style == 2 ? 58 : p.Style == 5 ? Math.Max(p.Height, 36) : p.Height;
+            int baseW = art.GaugeLayout ? art.GaugeSize.Width : Math.Max(p.Layout == 3 ? 202 : 160, art.Desired());
+            int baseH = art.CueDocked ? p.Height : art.GaugeLayout ? art.GaugeSize.Height : p.Style == 5 ? Math.Max(p.Height, 36) : p.Height;
             if (strip && extent == 0)
             {
                 baseW = Painter.StripWidth;
@@ -766,6 +895,12 @@ namespace Noun
 
             art.Mini = mini;
             art.Hover = u > .5f;
+            bool tracking = art.Hover && !p.NoGlint && art.Pointer != pointerTarget;
+            if (tracking)
+            {
+                art.Pointer += (pointerTarget - art.Pointer) * (float)(1 - Math.Exp(-dt / 32));
+                if (Math.Abs(art.Pointer - pointerTarget) < .001f) art.Pointer = pointerTarget;
+            }
             art.Reveal = u;
             art.BaseHeight = baseH;
             art.BaseWidth = baseW;
@@ -789,39 +924,41 @@ namespace Noun
             bool changed = Bounds != pos;
             double? val = e.PrimaryValue(n);
             double level = e.Data.MainWindow().Valid(n) ? e.Data.MainWindow().Left / 100 : -1;
-            if (val != lastValue || target != level)
+            if (val != lastValue)
             {
                 art.OldValue = lastValue;
                 lastValue = val;
                 rollTime = ms;
-                initial = art.Level < 0 ? level : art.Level;
-                target = level;
                 forcePaint = true;
             }
 
             art.Roll = Clamp((ms - rollTime) / 440d);
-            art.Pop = 1 - Clamp((ms - activity.LastTokenMs) / 1350d);
+            art.Pop = 1 - Clamp((now - activity.LastTokenMs) / 1350d);
             art.Debit = mini && !p.NoPulse ? activity.Debit(ms) : 0;
-            art.Glint = Clamp((ms - resetTime) / 1020d);
-            float f = Clamp((ms - rollTime) / 770d);
-            art.Level = initial + (target - initial) * f * f * (3 - 2 * f);
+            art.Glint = Clamp((now - resetTime) / 1020d);
+            bool levelMoving = primary.Step(level, now);
+            bool weekMoving = weekly.Step(e.Data.Week.Valid(n) ? e.Data.Week.Left / 100 : -1, now);
+            art.Level = primary.Value;
+            art.WeekLevel = weekly.Value;
             bool overlay = extent == 1 && cue.Render(this, pos, scale, n, ms);
             if (!overlay && art.Cue.HasValue) forcePaint = true;
             art.Cue = overlay ? (CueKind?)cue.Kind : null;
             art.CueProgress = cue.Progress;
-            bool animate = grow || (strip && (cue.Active || extent > 0)) || f < 1 || art.Pop > 0 || art.Debit > 0 || art.Glint < 1;
-            bool breathing = !p.NoBreath && e.Alert(n) > 1;
-            frame.Interval = animate || overlay ? 40 : inside && zoom == 0 ? 15 : breathing ? 48 : inside ? 60 : 160;
-            if ((animate || overlay) && !awaitingFrame)
-                NextFrame();
-            if (!animate && !overlay && !forcePaint && !changed && ms - lastPaint < (breathing ? 85 : 940))
+            bool animate = grow || tracking || (strip && (cue.Active || extent > 0)) || overlay ||
+                levelMoving || weekMoving || art.Roll < 1 || art.Pop > 0 || art.Debit > 0 || art.Glint < 1;
+            bool breathing = !p.NoBreath && (mini || (!art.GaugeLayout && !art.Hover)) && e.Alert(n) > 1;
+            frame.Interval = animate ? 40 : inside && zoom == 0 ? 15 : breathing ? 30 : inside ? 60 : 160;
+            if (animate) frames.Request(NextFrame);
+            // Always submit the exact resting frame, even when geometry rounded to its final size earlier.
+            if (!animate && !wasAnimating && !forcePaint && !changed && ms - lastPaint < (breathing ? 20 : 940))
                 return;
+            wasAnimating = animate;
             // Resize before applying the clip so the hit region can grow with the window.
             if (changed)
                 Bounds = pos;
             UpdateGlassRegion();
-            using (var image = art.Frame(scale))
-                Presented = Win.Present(Handle, image, pos.Location);
+            var image = art.Frame(scale, Win.Surface(ref surface, pos.Size));
+            Presented = Win.Present(Handle, image, pos.Location);
             if (forcePaint || ms - lastPaint > 800)
             {
                 tray.Text = e.Data.WeeklyOnly ? "PULSE  7D " + Percent(e.Data.Week, n) + "  " + Countdown(e.Data.Week, n) + "\n" + art.Source(true)

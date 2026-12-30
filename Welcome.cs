@@ -19,8 +19,10 @@ namespace Noun
 
         readonly Preferences prefs;
         readonly Stopwatch clock = new Stopwatch();
-        readonly Timer timer = new Timer { Interval = 30 };
+        readonly Timer timer = new Timer { Interval = 40 };
+        readonly FrameClock frames = new FrameClock();
         readonly Bitmap stage;
+        Bitmap scaledStage;
         readonly Icon logo;
         readonly Rectangle start = new Rectangle(64, 676, 242, 70);
         readonly Rectangle dismiss = new Rectangle(1274, 26, 64, 64);
@@ -42,7 +44,7 @@ namespace Noun
             Arrange();
             Bounds = card;
             stage = MakeStage();
-            timer.Tick += (s,e) => Render();
+            timer.Tick += (s,e) => { if (frames.TimerDue) Render(); };
         }
 
         protected override CreateParams CreateParams
@@ -70,7 +72,7 @@ namespace Noun
         }
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { timer.Dispose(); stage?.Dispose(); logo?.Dispose(); }
+            if (disposing) { clock.Stop(); timer.Dispose(); scaledStage?.Dispose(); stage?.Dispose(); logo?.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -119,7 +121,6 @@ namespace Noun
             }
             Cursor = Cursors.Default;
             departure = clock.Elapsed.TotalSeconds;
-            timer.Interval = 15;
         }
         static float Ease(double t) { float u = Clamp(t); return u*u*(3-2*u); }
         static int Lerp(int a,int b,float f) => (int)Math.Round(a+(b-a)*f);
@@ -146,10 +147,20 @@ namespace Noun
                 {
                     if (opacity == 1)
                     {
+                        if (scaledStage == null || scaledStage.Size != panel.Size)
+                        {
+                            scaledStage?.Dispose();
+                            scaledStage = new Bitmap(panel.Width, panel.Height,PixelFormat.Format32bppPArgb);
+                            using (var bg = Graphics.FromImage(scaledStage))
+                            {
+                                Setup(bg);
+                                bg.DrawImage(stage,0,0,panel.Width,panel.Height);
+                            }
+                        }
+                        g.DrawImageUnscaled(scaledStage,panel.Location);
                         var state = g.Save();
                         g.TranslateTransform(panel.X,panel.Y);
                         g.ScaleTransform(panel.Width/(float)W,panel.Height/(float)H);
-                        g.DrawImage(stage,0,0,W,H);
                         Liquid(g,t);
                         ControlsArt(g);
                         g.Restore(state);
@@ -177,8 +188,10 @@ namespace Noun
         }
         void Render()
         {
+            if (!clock.IsRunning || !Visible || IsDisposed) return;
             double now = clock.Elapsed.TotalSeconds, elapsed = departure < 0 ? -1 : now-departure;
             if (elapsed >= 1.21) { timer.Stop(); Close(); return; }
+            frames.Request(Render);
             using (var frame = Frame(now,elapsed,out Point pt))
                 if (!Win.Present(Handle,frame,pt)) Close();
         }

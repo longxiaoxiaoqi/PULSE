@@ -150,6 +150,18 @@ namespace Noun
             }
         }
 
+        // Each layered window owns one surface. Clear it before drawing the next transparent frame.
+        internal static Bitmap Surface(ref Bitmap buffer, Size size)
+        {
+            if (buffer == null || buffer.Size != size)
+            {
+                var next = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                buffer?.Dispose();
+                buffer = next;
+            }
+            return buffer;
+        }
+
         public static bool Present(IntPtr h, Bitmap bmp, Point p)
         {
             var dc = GetDC(IntPtr.Zero);

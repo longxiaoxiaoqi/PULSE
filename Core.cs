@@ -334,12 +334,16 @@ namespace Noun
 
         readonly Dictionary<string, State> accounts = new Dictionary<string, State>();
         string accountKey = "";
+        internal bool Previewing { get; private set; }
+        internal bool WaitingForAccount => managed && (accountKey.Length == 0 || Previewing);
+        internal bool MatchesAccount(string key) => managed && key.Length != 0 && key == accountKey;
         // In-memory only. Never restore a pending debit from an old process or another account.
         string interruptedAccount = "";
         bool managed;
         readonly State localView = new State();
-        public string Ledger => Path.Combine(Preferences.Dir, "windows-" + Hash(P.Root)
-            + (accountKey.Length == 0 ? "" : "-" + accountKey) + ".json");
+        public string Ledger => LedgerFor(accountKey);
+        string LedgerFor(string key) => Path.Combine(Preferences.Dir, "windows-" + Hash(P.Root)
+            + (key.Length == 0 ? "" : "-" + key) + ".json");
 
         static string Hash(string s)
         {
@@ -364,8 +368,21 @@ namespace Noun
             SelectAccount("", true);
         }
 
+        // The first identity read permits display only. The second one unlocks accounting.
+        internal bool PreviewAccount(string key, long now)
+        {
+            if (!managed || accountKey.Length != 0 || key.Length != 64 || !key.All(Uri.IsHexDigit)) return false;
+            if (!accounts.TryGetValue(key, out var state))
+                accounts[key] = state = Json.Load<State>(LedgerFor(key));
+            if (!state.MainWindow().Valid(now) || state.Samples.Count == 0) return false;
+            SelectAccount(key);
+            Previewing = true;
+            return true;
+        }
+
         public bool SelectAccount(string key, bool force = false)
         {
+            Previewing = false;
             if (!force && accountKey == key) return false;
             if (key.Length != 0 && (key.Length != 64 || !key.All(Uri.IsHexDigit)))
                 throw new ArgumentException("Invalid account key");
@@ -398,7 +415,7 @@ namespace Noun
 
         public void Persist()
         {
-            if (managed && accountKey.Length == 0) return;
+            if (WaitingForAccount) return;
             try
             {
                 Json.Save(Ledger, Data);
@@ -512,7 +529,7 @@ namespace Noun
                     LatestCost = e.USD;
                 }
 
-                bool attributable = managed ? live && accountKey.Length != 0 : live || at > Math.Max(priorPriced, priorSeen);
+                bool attributable = managed ? live && !WaitingForAccount : live || at > Math.Max(priorPriced, priorSeen);
                 if (attributable && at >= old.Seen && old.End > at)
                 {
                     s.RunningUsd += e.USD;

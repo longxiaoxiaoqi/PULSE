@@ -14,12 +14,19 @@ namespace Noun
         public bool Hover, Mini;
         internal bool CueDocked;
         internal float CompactOpacity = 1;
-        bool RingLayout => p.Style == 2 && !CueDocked;
+        internal bool GaugeLayout => (p.Style == 2 || p.Style == 6 || p.Style == 7) && !CueDocked;
+        internal Size GaugeSize => p.Style == 6 ? new Size(174, e.Data.WeeklyOnly ? 34 : 54) :
+            p.Style == 7 ? new Size(e.Data.WeeklyOnly ? 70 : 134, 64) : new Size(58, 58);
         internal CueKind? Cue;
         internal float CueProgress;
         public float Width, Height, Pop, Debit, Amount = 1, Roll = 1, Glint = 1, Pointer = .5f;
         public double? OldValue;
-        public double Level = -1;
+        public double Level = -1, WeekLevel = -1;
+        float Fill(Window q)
+        {
+            double displayed = q == e.Data.MainWindow() ? Level : WeekLevel;
+            return Clamp(displayed < 0 ? q.Left / 100 : displayed);
+        }
         public const int DetailHeight = 151, StripWidth = 210, StripHeight = 7;
         public float Reveal = -1, BaseHeight = 24, BaseWidth = 292, DetailWidth = 368;
         Bitmap compactLayer, detailLayer;
@@ -50,7 +57,7 @@ namespace Noun
         }
 
         public string T(string z, string a) => p.T(z, a);
-        public int FieldWidth(int i) => new[]
+        static readonly int[] fieldWidths =
         {
             73,
             41,
@@ -63,8 +70,10 @@ namespace Noun
             123,
             69,
             92
-        }[i];
-        public int Desired() => Math.Max(p.Fields == "0,1,2,3" ? 292 : 120, p.Keys().Sum(FieldWidth) + 36 + (p.Layout == 1 ? 36 : 0));
+        };
+        public int FieldWidth(int i) => fieldWidths[i];
+        public int Desired() => p.Fields == "0,1,2,3" ? 292 :
+            Math.Max(120, p.Keys().Sum(FieldWidth) + 36 + (p.Layout == 1 ? 36 : 0));
         string Field(int k)
         {
             var w = e.Data.MainWindow();
@@ -106,20 +115,20 @@ namespace Noun
             weekly |= e.Data.WeeklyOnly;
             var w = weekly ? e.Data.Week : e.Data.MainWindow();
             string label = weekly ? "7D " : "5H ";
-            if (!e.Ready)
+            if (!e.Ready && !e.Previewing && e.LastSync == 0)
                 return label + T("读取中", "Loading");
             if (w.Seen <= 0)
                 return label + T("暂无数据", "No data");
             if (!w.Valid(Now))
                 return label + T("已到期 · 待同步", "Pending sync");
-            return label + (w.Official ? T("账户", "Account") : T("本机", "Local")) + " " + Json.Local(w.Seen).ToString("HH:mm") + (Now - w.Seen > 300 ? "*" : "");
+            return label + (e.Previewing ? T("缓存", "Cached") : w.Official ? T("账户", "Account") : T("本机", "Local")) + " " + Json.Local(w.Seen).ToString("HH:mm") + (Now - w.Seen > 300 ? "*" : "");
         }
 
         internal float CueInset => Cue == CueKind.Squeeze ? Width * .18f * CueArt.Pressure(CueProgress) : 0;
         GraphicsPath Outline()
         {
             float radius = Math.Min(18, Height * .5f);
-            if (RingLayout && BaseHeight > 12)
+            if (GaugeLayout && p.Style == 2 && BaseHeight > 12)
                 radius += (Math.Min(58, Width) * .5f - radius) * (1 - Open);
             return Shape(.35f + CueInset, .25f, Width - .7f - 2*CueInset, Height - .75f, radius, p.Style == 0 || CueDocked || Mini || BaseHeight == StripHeight);
         }
@@ -135,14 +144,15 @@ namespace Noun
             }
         }
 
-        public Bitmap Frame(float scale)
+        public Bitmap Frame(float scale, Bitmap buffer = null)
         {
             if ((Open <= 0 && CompactOpacity == 1) || Open >= 1 || layerScale != scale)
                 ClearLayers();
             layerScale = scale;
-            var b = new Bitmap(Math.Max(1, (int)Math.Round(Width * scale)), Math.Max(1, (int)Math.Round(Height * scale)), PixelFormat.Format32bppPArgb);
+            var b = buffer ?? new Bitmap(Math.Max(1, (int)Math.Round(Width * scale)), Math.Max(1, (int)Math.Round(Height * scale)), PixelFormat.Format32bppPArgb);
             using (var g = Graphics.FromImage(b))
             {
+                if (buffer != null) g.Clear(Color.Transparent);
                 Setup(g);
                 g.ScaleTransform(scale, scale);
                 float w = Width, h = Height;
@@ -151,6 +161,8 @@ namespace Noun
                     g.SetClip(shp);
                     // Glass study E: compact alpha 62–80, expanded 81–99.
                     int a = 62 + (int)(19 * Open);
+                    if (GaugeLayout && BaseHeight > 12)
+                        a += (int)(98 * (1 - Open));
                     using (var brush = new LinearGradientBrush(new RectangleF(0, 0, w, h), C(0xffffff, a + 18), C(0xf0f7fa, a), 72 - 47 * Open))
                         g.FillPath(brush, shp);
                     if (Mini || (CueDocked && h <= 12) || (BaseHeight == StripHeight && Open < .18f))
@@ -158,7 +170,7 @@ namespace Noun
                         Strip(g, w, h);
                         if (Level >= 0) Marker(g, TimeLeft(Now), 4, w - 8, h / 2, 1 - Ease(Clamp(Open / .18f)));
                     }
-                    else if (!RingLayout || Hover || BaseHeight == StripHeight)
+                    else if (!GaugeLayout || Hover || BaseHeight == StripHeight)
                     {
                         Liquid(g, w, h);
                         if (Level >= 0) Marker(g, TimeLeft(Now), 13, w - 26, h - 2.75f, 1 - Open);
@@ -199,8 +211,8 @@ namespace Noun
                     {
                         if (CompactOpacity < 1 || (Open > 0 && Open < 1))
                             Transition(g, scale, w);
-                        else if (RingLayout && !Hover)
-                            Ball(g, w, h);
+                        else if (GaugeLayout && !Hover)
+                            Gauges(g, w, h);
                         else if (Hover && h > 77)
                             Expanded(g, w, h);
                         else
@@ -212,8 +224,8 @@ namespace Noun
                     g.ResetClip();
                     using (var edge = new Pen(C(0xffffff, 136), .8f))
                         g.DrawPath(edge, shp);
-                    if (Hover && !p.NoGlint)
-                        using (var high = new Pen(C(0xffffff, 140), 1.2f))
+                    if (Open > .5f && !p.NoGlint)
+                        using (var high = new Pen(C(0xffffff, (int)(140 * Ease(2 * Open - 1))), 1.2f))
                             g.DrawLine(high, w * Pointer - 12, h - .9f, w * Pointer + 12, h - .9f);
                 }
             }
@@ -241,7 +253,7 @@ namespace Noun
                         Setup(fg);
                         fg.ScaleTransform(scale, scale);
                         if (detail) Expanded(fg, width, height);
-                        else if (RingLayout) Ball(fg, width, height);
+                        else if (GaugeLayout) Gauges(fg, width, height);
                         else Compact(fg, width, height);
                     }
                 }
@@ -401,7 +413,7 @@ namespace Noun
             var bar = Color.FromArgb((int)(230 * railOpacity), pace);
             Box(g, bar, inset, y - .7f, x - inset, 1.25f);
             if (p.Layout == 2 && !e.Data.WeeklyOnly && week.Valid(Now))
-                Box(g, Muted, inset, .5f, (w - inset * 2) * (float)week.Left / 100, 1);
+                Box(g, Muted, inset, .5f, (w - inset * 2) * Fill(week), 1);
             if (Pop <= 0 || progress < .002)
                 return;
             if (!p.NoPulse)
@@ -448,7 +460,8 @@ namespace Noun
             int a = 255;
             if (tier >= 2 && !p.NoBreath)
             {
-                double wave = Math.Cos(Environment.TickCount * .0032);
+                double wave = Math.Cos(System.Diagnostics.Stopwatch.GetTimestamp() *
+                    (3.2 / System.Diagnostics.Stopwatch.Frequency));
                 a = (int)(strip ? 192 + 62 * wave : 218 + 36 * wave);
             }
             if (strip)
@@ -471,8 +484,8 @@ namespace Noun
             var value = e.PrimaryValue(Now);
             var c = Warning();
             string s = p.TokenPrimary && e.Unpriced(DateTime.Today) ? T("未计价", "Unpriced") : Money(p, value);
-            if (!p.TokenPrimary && !value.HasValue && e.Data.MainWindow().Valid(Now))
-                s = T("校准中", "Learning");
+            if (!p.TokenPrimary && !value.HasValue)
+                s = EstimateStatus();
             string old = Money(p, OldValue);
             if (s.Length >= 8) size = Math.Min(size, w / (.68f * s.Length));
             if (p.NoRoll || Roll >= 1 || !value.HasValue || !OldValue.HasValue || old.Length != s.Length || old == s)
@@ -498,16 +511,6 @@ namespace Noun
                 return;
             }
 
-            int[] keys = p.Keys();
-            if (p.Layout == 3 && e.Alert(Now) > 0)
-                keys = new[]
-                {
-                    0,
-                    1,
-                    2
-                };
-            if (e.Data.WeeklyOnly)
-                keys = keys.Select(k => k == 3 ? 2 : k == 4 ? 1 : k).Distinct().ToArray();
             if (p.Layout == 0 && p.Fields == "0,1,2,3" && w >= 292)
             {
                 float left = (w - 292) / 2;
@@ -529,6 +532,9 @@ namespace Noun
                     Box(g, Muted, left + 277, h / 2 - 3, 3, 3);
                 return;
             }
+            int[] keys = p.Layout == 3 && e.Alert(Now) > 0 ? new[] { 0, 1, 2 } : p.Keys();
+            if (e.Data.WeeklyOnly)
+                keys = keys.Select(k => k == 3 ? 2 : k == 4 ? 1 : k).Distinct().ToArray();
             int wanted = keys.Sum(FieldWidth) + (p.Layout == 1 ? 36 : 0);
             float x = (w - wanted) / 2;
             foreach (var i in keys)
@@ -558,21 +564,78 @@ namespace Noun
         {
             using (var back = new Pen(Color.FromArgb(43, Ink), r))
                 g.DrawEllipse(back, x, y, d, d);
-            if (s.Valid(Now) && s.Left > 0)
+            if (s.Valid(Now) && Fill(s) > 0)
                 using (var pen = new Pen(Ink, r)
                 {
                     StartCap = LineCap.Round,
                     EndCap = LineCap.Round
                 })
-                    g.DrawArc(pen, x, y, d, d, -90, (float)s.Left * 3.6f);
+                    g.DrawArc(pen, x, y, d, d, -90, Fill(s) * 360);
         }
 
-        void Ball(Graphics g, float w, float h)
+        void Gauges(Graphics g, float w, float h)
         {
-            Ring(g, 5, 5, w - 10, e.Data.MainWindow(), 2.6f);
-            if (!e.Data.WeeklyOnly) Ring(g, 10, 10, w - 20, e.Data.Week, 2);
-            Text(g, Percent(e.Data.MainWindow(), Now), 9, 0, w - 18, h, 10, Ink, true, 1);
+            var main = e.Data.MainWindow();
+            int count = e.Data.WeeklyOnly ? 1 : 2;
+            long now = Now;
+            for (int i = 0; i < count; i++)
+            {
+                var q = i == 0 ? main : e.Data.Week;
+                bool weekly = i == 1 || count == 1;
+                string label = weekly ? "7D" : "5H";
+                Color tone = weekly ? WeekColor : FiveColor;
+                Color light = weekly ? C(0x85b2e2) : C(0x4aceb5);
+                float left = !q.Valid(now) ? 0 : Fill(q);
+                string value = Percent(q, now);
+                if (p.Style == 6)
+                {
+                    float y = h / 2 + (count == 1 ? 0 : i == 0 ? -10 : 10);
+                    float length = w - 86;
+                    Text(g, label, 7, y - 9, 25, 18, 10, tone, true, 1);
+                    Text(g, value, w - 52, y - 10, 43, 20, 11.5f, Ink, true, 2);
+                    Box(g, Color.FromArgb(35, tone), 35, y - 3, length, 6, 3);
+                    if (left > 0)
+                    {
+                        float fill = length * left;
+                        using (var path = Shape(35, y - 3, fill, 6, Math.Min(3, fill / 2)))
+                        using (var brush = new LinearGradientBrush(new PointF(35, y), new PointF(35 + fill, y), tone, light))
+                            g.FillPath(brush, path);
+                    }
+                    if (i == 0) Marker(g, TimeLeft(now), 35, length, y, 1);
+                    continue;
+                }
+
+                bool dial = p.Style == 7;
+                float x = dial ? w / 2 + (count == 1 ? 0 : i == 0 ? -31 : 31) : w / 2;
+                float cy = dial ? 33 : h / 2;
+                float radius = dial ? 25 : i == 0 ? 24 : 18.5f;
+                float stroke = dial ? 4 : i == 0 ? 3.6f : 2.5f;
+                float start = dial ? 135 : -90, sweep = dial ? 270 : 360;
+                var bounds = new RectangleF(x - radius, cy - radius, 2 * radius, 2 * radius);
+                using (var brush = new LinearGradientBrush(bounds, light, tone, 55f))
+                using (var pen = new Pen(Color.FromArgb(35, tone), stroke)
+                    { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    if (!q.Valid(now)) pen.DashStyle = DashStyle.Dot;
+                    g.DrawArc(pen, bounds, start, sweep);
+                    if (left > 0)
+                    {
+                        pen.Brush = brush;
+                        g.DrawArc(pen, bounds, start, sweep * left);
+                    }
+                }
+                if (dial)
+                {
+                    Text(g, value, x - 23, cy - 11, 46, 21, 12, Ink, true, 1);
+                    Text(g, label, x - 16, cy + 10, 32, 17, 10, tone, true, 1);
+                }
+                else if (i == 0)
+                    Text(g, value, x - 18, cy - 10, 36, 20, value.Length > 4 ? 9.5f : 11, Ink, true, 1);
+            }
         }
+
+        internal string EstimateStatus() => e.WaitingForAccount ? T("同步中", "Syncing") :
+            e.Data.MainWindow().Valid(Now) ? T("校准中", "Learning") : "—";
 
         void Expanded(Graphics g, float w, float h)
         {
@@ -583,8 +646,8 @@ namespace Noun
             Price(g, 13, 22, 165, 29, 22, 0);
             double? other = p.TokenPrimary ? e.Money(Now) : e.TokenValue(DateTime.Today);
             string secondary = other.HasValue ? Money(p, other) : "—";
-            if (!other.HasValue && p.TokenPrimary && e.Data.MainWindow().Valid(Now))
-                secondary = T("校准中", "Learning");
+            if (!other.HasValue && p.TokenPrimary)
+                secondary = EstimateStatus();
             if (!p.TokenPrimary && e.Unpriced(DateTime.Today))
                 secondary = T("未计价", "Unpriced");
             Text(g, secondary, w - 178, 23, 164, 28, secondary.Length > 10 ? 14 : 18, Ink, true, 2);
@@ -597,11 +660,11 @@ namespace Noun
                 var accent = i == 0 ? C(0x09857e) : C(0x5076b7);
                 float y = 50 + 21 * (e.Data.WeeklyOnly ? 0 : i);
                 double time = q == e.Data.MainWindow() ? TimeLeft(Now) : -1;
-                if (time >= 0) accent = PaceColor(q.Left / 100 - time);
+                if (time >= 0) accent = PaceColor(Fill(q) - time);
                 Text(g, i == 0 ? "5H" : "7D", 15, y, 27, 19, 12, accent, true);
                 Box(g, C(0xdce8ed), start, y + 7, rail, 5);
                 if (q.Valid(Now))
-                    Box(g, accent, start, y + 7, rail * (float)q.Left / 100, 5);
+                    Box(g, accent, start, y + 7, rail * Fill(q), 5);
                 Marker(g, time, start, rail, y + 9.5f, 1);
                 if (e.Data.WeeklyOnly && time >= 0)
                 {

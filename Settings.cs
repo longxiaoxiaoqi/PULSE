@@ -25,7 +25,7 @@ namespace Noun
             }
             Changed?.Invoke();
         }
-        readonly Color ink = Draw.C(0x163744), teal = Draw.C(0x08776e), muted = Draw.C(0x536d79);
+        readonly Color ink = Draw.C(0x163744), teal = Draw.C(0x08776e), muted = Draw.C(0x425f6d);
         readonly Panel main = new Panel(), sources = new Panel();
         string T(string zh, string en) => p.T(zh, en);
 
@@ -33,6 +33,17 @@ namespace Noun
         readonly bool shortcutAvailable;
         readonly int footer;
         const int PageWidth = 512;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                // Form.DoubleBuffered alone does not include the child HWNDs.
+                cp.ExStyle |= 0x02000000; // WS_EX_COMPOSITED
+                return cp;
+            }
+        }
 
         public Settings(Engine e, bool hotkey, StartupShortcut startup = null)
         {
@@ -70,15 +81,17 @@ namespace Noun
             close.TabStop = false;
             LabelAt(main, () => T("组件位置", "Widget position"), 24, 0, 410, 20).ForeColor = muted;
             int previousStyle = p.Style;
+            bool legacy = previousStyle >= 3 && previousStyle <= 5;
+            int[] styles = legacy ? new[] { 0, 1, 2, 6, 7, previousStyle } : new[] { 0, 1, 2, 6, 7 };
             string Styles()
             {
-                string list = T("贴顶|悬浮|双环", "Top|Float|Rings");
-                if (previousStyle >= 3 && previousStyle <= 5)
+                string list = T("贴顶|悬浮|双环|流光|月弧", "Top|Float|Rings|Flow|Arc");
+                if (legacy)
                     list += "|" + T("贴边|任务栏|底部", "Edge|Bar|Base").Split('|')[previousStyle - 3];
                 return list;
             }
-            Choice(() => T("位置", "Position"), Styles, 28, Math.Min(p.Style, 3),
-                i => p.Style = i == 3 ? previousStyle : i, true);
+            Choice(() => T("位置", "Position"), Styles, 28, Array.IndexOf(styles, p.Style),
+                i => p.Style = styles[i], styles);
             Choice(() => T("语言", "Language"), () => "简体中文|English", 141, p.English ? 1 : 0, i =>
             {
                 p.English = i == 1;
@@ -223,6 +236,33 @@ namespace Noun
         Label headingLabel;
         Font normalFont, headingFont;
 
+        static int PixelSize(int size, float scale) => Math.Max(1, (int)Math.Round(size * scale));
+
+        // Scale the artwork continuously, but give GDI whole device pixels for text.
+        static void UiText(Graphics g, string text, float x, float y, float w, float h,
+            int size, Color color, bool bold = false, int align = 0)
+        {
+            float scale;
+            using (var matrix = g.Transform) scale = matrix.Elements[0];
+            int Px(float v) => (int)Math.Round(v * scale);
+            var bounds = Rectangle.FromLTRB(Px(x), Px(y), Px(x + w), Px(y + h));
+            // Bounds already use device pixels. Reapplying the scaled GDI+ clip to the
+            // buffered control DC cuts off the bottom of the card captions above 100%.
+            var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding |
+                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
+            if (align == 1) flags |= TextFormatFlags.HorizontalCenter;
+            var state = g.Save();
+            try
+            {
+                g.ResetTransform();
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                using (var font = new Font("Microsoft YaHei UI", PixelSize(size, scale),
+                    bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g, text, font, bounds, color, flags);
+            }
+            finally { g.Restore(state); }
+        }
+
         void CaptureLayout(Control parent)
         {
             foreach (Control child in parent.Controls)
@@ -235,12 +275,17 @@ namespace Noun
         protected override void LayoutContent(float scale)
         {
             // Rebuild from original coordinates so repeated monitor changes never compound rounding.
-            var oldNormal = normalFont;
-            var oldHeading = headingFont;
-            Font = normalFont = new Font("Microsoft YaHei UI", 12 * scale, GraphicsUnit.Pixel);
-            headingLabel.Font = headingFont = new Font("Microsoft YaHei UI", 18 * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            oldNormal?.Dispose();
-            oldHeading?.Dispose();
+            // WinForms keeps the existing Font when the rounded pixel size is unchanged.
+            void ResizeFont(Control control, ref Font owned, int size, FontStyle style)
+            {
+                int pixels = PixelSize(size, scale);
+                if (owned != null && owned.Size == pixels) return;
+                var previous = owned;
+                control.Font = owned = new Font("Microsoft YaHei UI", pixels, style, GraphicsUnit.Pixel);
+                previous?.Dispose();
+            }
+            ResizeFont(this, ref normalFont, 13, FontStyle.Regular);
+            ResizeFont(headingLabel, ref headingFont, 18, FontStyle.Bold);
             int Px(int n) => (int)Math.Round(n * scale);
             foreach (var item in logical)
             {
@@ -289,9 +334,9 @@ namespace Noun
             using (var fill = new LinearGradientBrush(new Rectangle(0, 0, PageWidth, footer + 72), Draw.C(0xfbffff), Draw.C(0xebf3f9), 40f))
                 g.FillRectangle(fill, 0, 0, PageWidth + 2, footer + 74);
             g.DrawImage(logo, 23, 20, 28, 28);
-            Draw.Text(g, "P U L S E", 59, 14, 100, 38, 17, ink, true);
+            UiText(g, "P U L S E", 59, 14, 100, 38, 17, ink, true);
             Draw.Box(g, Draw.C(0xcfdee7), 155, 24, 1, 20);
-            Draw.Text(g, T("设置", "Settings"), 167, 14, 200, 38, 14, ink, true);
+            UiText(g, T("设置", "Settings"), 167, 14, 200, 38, 14, ink, true);
             Draw.Box(g, Draw.C(0xdbe7ed), 22, footer, 468, 1);
             g.Restore(state);
         }
@@ -310,7 +355,7 @@ namespace Noun
                 int top = 388 + extra;
                 string hint = shortcutAvailable ? T("显示或隐藏组件", "Show or hide widget")
                     : T("快捷键已占用，单击托盘图标切换显示", "Shortcut in use. Click the tray icon to toggle.");
-                Draw.Text(g, hint, 38, top, 440, 46, 12, muted);
+                UiText(g, hint, 38, top, 440, 46, 13, muted);
                 if (shortcutAvailable)
                 {
                     int x = 348;
@@ -319,8 +364,8 @@ namespace Noun
                         int width = key == "N" ? 23 : 33;
                         Draw.Box(g, Draw.C(0xdce7ed), x, top + 12, width, 23, 5);
                         Draw.Box(g, Color.White, x + 1, top + 13, width - 2, 20, 4);
-                        Draw.Text(g, key, x, top + 11, width, 23, 11, muted, true, 1);
-                        if (key != "N") Draw.Text(g, "+", x + width, top + 11, 17, 23, 12, muted, false, 1);
+                        UiText(g, key, x, top + 11, width, 23, 11, muted, true, 1);
+                        if (key != "N") UiText(g, "+", x + width, top + 11, 17, 23, 12, muted, false, 1);
                         x += width + 17;
                     }
                 }
@@ -378,7 +423,7 @@ namespace Noun
                 {
                     g.Clear(Draw.C(0xebf1f5));
                     if (Checked || hover) Draw.Box(g, Checked ? Color.White : Draw.C(0xf5fbff), 0, 0, w, 29, 8);
-                    Draw.Text(g, Text, 0, 0, w, 29, 12, ForeColor, Checked, 1);
+                    UiText(g, Text, 0, 0, w, 29, 13, ForeColor, Checked, 1);
                 }
                 else
                 {
@@ -390,8 +435,8 @@ namespace Noun
                         g.FillPath(fill, path);
                         g.DrawPath(border, path);
                     }
-                    Draw.Text(g, Text, 0, 60, w, 25, 12, ForeColor, Checked, 1);
-                    float x = w / 2 - 30 - (w < 125 ? 5 : 0);
+                    UiText(g, Text, 0, 60, w, 25, 13, ForeColor, Checked, 1);
+                    float x = w / 2 - 30;
                     using (var path = Draw.Shape(x, 15, 60, 35, 5))
                     using (var pen = new Pen(Checked ? Draw.C(0x07877e) : Draw.C(0x6483a0), 1.5f))
                     {
@@ -402,10 +447,25 @@ namespace Noun
                         if (Position == 2)
                         {
                             pen.Width = 2.3f;
-                            pen.Color = Draw.C(0x6089bd);
-                            g.DrawArc(pen, x + 20, 22, 20, 20, -90, 285);
+                            pen.StartCap = pen.EndCap = LineCap.Round;
                             pen.Color = Draw.C(0x0a988a);
+                            g.DrawArc(pen, x + 20, 22, 20, 20, -90, 285);
+                            pen.Color = Draw.C(0x6089bd);
                             g.DrawArc(pen, x + 24, 26, 12, 12, -90, 215);
+                        }
+                        else if (Position == 6)
+                        {
+                            Draw.Box(g, Draw.C(0x0a988a), x + 13, 27, 34, 3, 1.5f);
+                            Draw.Box(g, Draw.C(0x6089bd), x + 13, 35, 23, 3, 1.5f);
+                        }
+                        else if (Position == 7)
+                        {
+                            pen.Width = 2.5f;
+                            pen.StartCap = pen.EndCap = LineCap.Round;
+                            pen.Color = Draw.C(0x0a988a);
+                            g.DrawArc(pen, x + 10, 25, 17, 17, 140, 235);
+                            pen.Color = Draw.C(0x6089bd);
+                            g.DrawArc(pen, x + 33, 25, 17, 17, 140, 180);
                         }
                         else if (Position == 3)
                             Draw.Box(g, pen.Color, x, 23, 5, 19);
@@ -427,8 +487,9 @@ namespace Noun
             }
         }
 
-        void Choice(Func<string> title, Func<string> options, int y, int selected, Action<int> change, bool cards = false)
+        void Choice(Func<string> title, Func<string> options, int y, int selected, Action<int> change, int[] positions = null)
         {
+            bool cards = positions != null;
             if (!cards) LabelAt(main, title, 40, y, 150, 35);
             var group = new Panel { BackColor = Color.Transparent };
             if (!cards) group.Paint += (s, a) =>
@@ -443,7 +504,7 @@ namespace Noun
             for (int i = 0; i < names.Length; i++)
             {
                 var b = items[i] = new Segment {
-                    Position = cards ? (i == 3 ? p.Style : i) : -1, BackColor = Color.Transparent,
+                    Position = cards ? positions[i] : -1, BackColor = Color.Transparent,
                     Appearance = Appearance.Button, Text = names[i], FlatStyle = FlatStyle.Flat,
                     TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Hand
                 };
@@ -485,7 +546,7 @@ namespace Noun
                 Draw.Box(g, Draw.C(Checked ? 0x0b9486 : 0xb9c7cd), Width - w, y, w, h, h / 2);
                 Draw.Box(g, Color.White, Width - (Checked ? h : w) + r, y + r, h - 2*r, h - 2*r, h / 2);
                 var area = new Rectangle(0, 0, Width - (int)w - 8, Height);
-                TextRenderer.DrawText(g, Text, Font, area, ForeColor, TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                UiText(g, Text, area.X, area.Y, area.Width, area.Height, (int)Font.Size, ForeColor);
                 if (Focused && ShowFocusCues)
                     ControlPaint.DrawFocusRectangle(g, area);
             }
@@ -532,12 +593,12 @@ namespace Noun
                         g.DrawArc(pen, 4, 15, 13, 5, 0, 180);
                         g.DrawArc(pen, 4, 19, 13, 5, 0, 180);
                     }
-                    Draw.Text(g, Text, Text[0] == '‹' ? 4 : 23, 0, w - 24, 34, 13, ForeColor, true);
+                    UiText(g, Text, Text[0] == '‹' ? 4 : 23, 0, w - 24, 34, 13, ForeColor, true);
                 }
                 else
                 {
                     Draw.Box(g, Draw.C(hover ? 0xdceced : 0xfafcfe), 0, 0, w, 34, 10);
-                    Draw.Text(g, Text, 0, 0, w, 34, 12, ForeColor, true, 1);
+                    UiText(g, Text, 0, 0, w, 34, 12, ForeColor, true, 1);
                 }
                 g.ResetTransform();
                 if (Focused && ShowFocusCues) ControlPaint.DrawFocusRectangle(g, Rectangle.Inflate(ClientRectangle, -4, -4));

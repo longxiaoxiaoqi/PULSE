@@ -376,7 +376,8 @@ namespace Noun
                     "pulse-account-v1\0" + email + "\0" + workspace))).Replace("-", "");
         }
 
-        public static async Task<PointData> Query(string exe, string home, bool withDays = false, int timeoutMs = 20000)
+        public static async Task<PointData> Query(string exe, string home, bool withDays = false, int timeoutMs = 20000,
+            Action<string> identified = null, Action<PointData> confirmed = null)
         {
             if (exe == null)
                 return null;
@@ -404,10 +405,11 @@ namespace Noun
                     };
                     proc.BeginErrorReadLine();
                     var writer = proc.StandardInput;
-                    writer.WriteLine("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"pulse_windows\",\"title\":\"PULSE\",\"version\":\"1.1.0\"}}}");
+                    writer.WriteLine("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"pulse_windows\",\"title\":\"PULSE\",\"version\":\"1.3.0\"}}}");
                     writer.Flush();
                     var watch = Stopwatch.StartNew();
                     PointData quota = null;
+                    Dictionary<DateTime, long> days = null;
                     string identity = "";
                     bool verified = false;
                     void ReadIdentity(int id)
@@ -438,6 +440,7 @@ namespace Noun
                         else if (id == "4")
                         {
                             identity = Identity(msg);
+                            identified?.Invoke(identity);
                             writer.WriteLine("{\"method\":\"account/rateLimits/read\",\"id\":2}");
                             writer.Flush();
                         }
@@ -452,13 +455,22 @@ namespace Noun
                             if (identity != Identity(msg)) return null;
                             quota.AccountKey = identity;
                             verified = true;
+                            confirmed?.Invoke(quota);
                             if (!withDays) return quota;
+                            // Give optional statistics their own budget after publishing the quota.
+                            watch.Restart();
                             writer.WriteLine("{\"method\":\"account/usage/read\",\"id\":3}");
                             writer.Flush();
                         }
                         else if (id == "3" && verified)
                         {
-                            quota.Days = ReadDays(msg);
+                            days = ReadDays(msg);
+                            ReadIdentity(6);
+                        }
+                        else if (id == "6" && verified && days != null)
+                        {
+                            if (identity != Identity(msg)) return null;
+                            quota.Days = days;
                             return quota;
                         }
                     }

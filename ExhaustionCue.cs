@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Windows.Forms;
 
 namespace Noun
@@ -146,6 +145,13 @@ namespace Noun
 
     internal sealed class CueLayer : Form
     {
+        Bitmap surface;
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) surface?.Dispose();
+            base.Dispose(disposing);
+        }
+
         protected override bool ShowWithoutActivation => true;
         protected override CreateParams CreateParams
         {
@@ -171,17 +177,16 @@ namespace Noun
             int width = (int)Math.Ceiling(136 * scale), height = (int)Math.Ceiling(82 * scale);
             var origin = new Point(widget.Left + (widget.Width - width) / 2, widget.Bottom);
             if (!Visible) Bounds = new Rectangle(origin, new Size(width, height));
-            using (var image = new Bitmap(width, height, PixelFormat.Format32bppPArgb))
+            var image = Win.Surface(ref surface, new Size(width, height));
+            using (var g = Graphics.FromImage(image))
             {
-                using (var g = Graphics.FromImage(image))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.ScaleTransform(scale, scale);
-                    g.TranslateTransform(68, 0);
-                    CueArt.Outside(g, kind, progress);
-                }
-                if (!Win.Present(Handle, image, origin)) return false;
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.ScaleTransform(scale, scale);
+                g.TranslateTransform(68, 0);
+                CueArt.Outside(g, kind, progress);
             }
+            if (!Win.Present(Handle, image, origin)) return false;
             if (!Visible)
             {
                 Show(owner);

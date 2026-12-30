@@ -132,6 +132,19 @@ namespace Noun
         }
 
         static long Unix(DateTime d) => new DateTimeOffset(d).ToUnixTimeSeconds();
+
+        internal static DateTime PeriodStart(DateTime today, int tab) =>
+            tab == 0 ? today.Date : tab == 1 ? today.Date.AddDays(-(((int)today.DayOfWeek + 6) % 7))
+            : today.Date.AddDays(1 - today.Day);
+
+        internal static (double average, double unused, int count, double current) Usage(Engine engine, int tab, long now)
+        {
+            var start = PeriodStart(Json.Local(now), tab);
+            var average = engine.UsedIn(Unix(start), now + 1, out double unused, out int count);
+            var live = engine.Data.MainWindow();
+            return (average, unused, count, live.Valid(now) ? live.Used : -1);
+        }
+
         protected override void OnPaint(PaintEventArgs args)
         {
             var g = args.Graphics;
@@ -173,8 +186,9 @@ namespace Noun
                 g.DrawLine(pen, 695, 32, 705, 42);
                 g.DrawLine(pen, 695, 42, 705, 32);
             }
-            DateTime today = DateTime.Today;
-            var start = period == 0 ? today : period == 1 ? today.AddDays(-((int)today.DayOfWeek + 6) % 7) : today.AddDays(1 - today.Day);
+            long now = Json.Now;
+            DateTime today = Json.Local(now).Date;
+            var start = PeriodStart(today, period);
             int length = Count;
             var data = new long[length];
             // Only the hourly chart requires local data. All tabs share the same daily series.
@@ -192,14 +206,13 @@ namespace Noun
                     data[i] = Day(start.AddDays(i));
             }
 
-            var util = e.UsedIn(Unix(start), Unix(today.AddDays(1)), out double loss, out int records);
-            string hint = e.Data.WeeklyOnly ? T("当前周额度", "Current week") : T("当前 5 小时", "Current 5h");
-            if (records == 0 && e.Data.MainWindow().Valid(Json.Now))
-                util = e.Data.MainWindow().Used;
+            var (util, loss, records, current) = Usage(e, period, now);
             string[] labels =
             {
                 T("Token 用量", "Tokens"),
-                T("额度利用率", "Utilization"),
+                period == 0 ? T("今日平均利用率", "Avg. utilization · Today") :
+                    period == 1 ? T("本周平均利用率", "Avg. utilization · Week") :
+                    T("本月平均利用率", "Avg. utilization · Month"),
                 T("未用额度估值", "Unused estimate")
             };
             string[] values =
@@ -217,12 +230,15 @@ namespace Noun
             }
 
             Txt(period != 0 && accountDays ? dailySource : localSource + " · " + e.FileCount, 44, 139, 171, 18, 11, muted);
-            if (util >= 0)
-            {
-                Box(g, C(0xdfebee), 46, 249, 147, 5);
-                Box(g, C(0x0b9286), 46, 249, 147 * Clamp(util / 100), 5);
-            }
-            Txt(records == 0 ? hint : T("已重置周期", "Closed windows") + " · " + records, 44, 347, 171, 18, 11, muted);
+            string window = e.Data.WeeklyOnly ? "7D" : "5H";
+            string liveLabel = e.Previewing ? T("缓存 ", "Cached ") + window :
+                T("当前 " + window + " 已用", window + " used");
+            Txt(liveLabel, 44, 243, 81, 18, 11, muted);
+            Box(g, C(0xdfebee), 125, 250, 36, 5);
+            if (current > 0) Box(g, accent, 125, 250, 36 * Clamp(current / 100), 5);
+            Txt(current < 0 ? "—" : current.ToString("0.#") + "%", 161, 243, 46, 18, 11, accent, true, 2);
+            Txt(records == 0 ? T("暂无已结算周期", "No closed windows") :
+                T("已结算周期", "Closed windows") + " · " + records, 44, 347, 171, 18, 11, muted);
 
             Panel(237, 75, 467, 302, false);
             int filled = Math.Min(Filled, length);

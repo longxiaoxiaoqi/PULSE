@@ -52,6 +52,23 @@ namespace Noun
             Require(timer.Start(390000, 490, false, data), "weekly reset");
             data.Week.End = 999;
             Require(!timer.Start(405000, 505, false, data), "fresh windows cancel retry");
+            var retry = new QuotaSchedule();
+            retry.Start(0, 100, false, new State());
+            long ms = 20000;
+            foreach (int delay in new[] { 5000, 10000, 20000, 40000, 60000, 60000 })
+            {
+                retry.Failed(ms);
+                ms += delay;
+                Require(!retry.Start(ms-1, 100, false, new State()) && retry.Start(ms, 100, false, new State()),
+                    "bounded retry delay measured from completion");
+            }
+            retry.Succeeded();
+            Require(!retry.Start(ms+60000, 100, false, new State()), "successful sync restores idle schedule");
+            retry.Failed(ms+60000);
+            Require(retry.Start(ms+65000, 100, false, new State()), "success resets failure backoff");
+            retry.Failed(ms+65000);
+            retry.Refresh();
+            Require(retry.Start(ms+65001, 100, false, new State()), "manual refresh bypasses retry delay");
             var engine = new Engine(new Preferences { English = true }, true) { Ready = true };
             long n = Json.Now;
             engine.Data.Five = new Window { Seen = n - 301, End = n + 600, Official = true };
@@ -246,8 +263,68 @@ namespace Noun
                 Console.WriteLine("{\"id\":3,\"error\":{\"code\":-32601}}");
                 return;
             }
+            if (mode == "slow-days") { Thread.Sleep(6000); return; }
 
             Console.WriteLine("{\"id\":3,\"result\":{\"dailyUsageBuckets\":[{\"startDate\":\"2026-12-12\",\"tokens\":303},{\"startDate\":\"not-a-date\",\"tokens\":100}]}}");
+            Identity(6, mode == "switch-days" ? "b@example.test" : "a@example.test");
+        }
+
+        // DrawToBitmap alone skips the finite update clip used by a real buffered WM_PAINT.
+        sealed class CardPaintProbe : Control
+        {
+            internal void CheckCaption(RadioButton card)
+            {
+                using (var bmp = new Bitmap(card.Width, card.Height))
+                using (var g = Graphics.FromImage(bmp))
+                using (var args = new PaintEventArgs(g, card.ClientRectangle))
+                {
+                    g.SetClip(card.ClientRectangle);
+                    InvokePaint(card, args);
+                    int bottom = 0;
+                    for (int y = card.Height * 2 / 3; y < card.Height * 9 / 10; y++)
+                        for (int x = card.Width / 5; x < card.Width * 4 / 5; x++)
+                            if (bmp.GetPixel(x, y).G < 165) bottom = y;
+                    Require(bottom > card.Height * .81, "card caption lower half visible: " + card.Text);
+                }
+            }
+        }
+
+        static void AnimationTests()
+        {
+            var hover = new HoverMotion();
+            Require(hover.Step(0,1,1000,false) == 0, "hover begins without an idle-time jump");
+            float half = hover.Step(0,1,1150,false);
+            Require(half == .5f && hover.Step(half,0,1150,false) == half, "hover reverses at current size");
+            Require(hover.Step(half,0,1160,false) > .48f && hover.Step(half,0,1400,false) == 0,
+                "hover reversal eases into exact resting size");
+            Require(hover.Step(0,1,1500,true) == 1, "disabled hover growth is instant");
+            var motion = new QuotaMotion();
+            motion.Step(.8, 0);
+            motion.Step(.4, 100);
+            motion.Step(.4, 485);
+            Require(Math.Abs(motion.Value - .6) < .00001, "elapsed-time quota midpoint");
+            motion.Step(.2, 485);
+            Require(Math.Abs(motion.Value - .6) < .00001 && !motion.Step(.2, 1255) && motion.Value == .2,
+                "continuous quota retarget and exact endpoint");
+            motion.Step(-1, 1300);
+            Require(motion.Value == -1, "invalid observation clears interpolation");
+            motion.Step(.7, 1400);
+            Require(motion.Value == .7, "first observation after gap has no fictitious starting value");
+            Bitmap buffer = null;
+            try
+            {
+                var first = Win.Surface(ref buffer, new Size(292,24));
+                first.SetPixel(0,23,Color.Red);
+                using (var painter = new Painter(new Engine(new Preferences { DisableRpc=true }, true)))
+                {
+                    painter.Width = 292;
+                    painter.Height = 24;
+                    Require(painter.Frame(1, Win.Surface(ref buffer, first.Size)) == first && first.GetPixel(0,23).A == 0,
+                        "reused window surface clears pixels outside glass");
+                }
+                Require(Win.Surface(ref buffer, new Size(210,7)) != first, "surface follows window dimensions");
+            }
+            finally { buffer?.Dispose(); }
         }
 
         static void WelcomeTests(string dir)
@@ -283,6 +360,17 @@ namespace Noun
             Require(Query("missing").AccountKey == "", "unidentified quota has no ledger");
             Require(ok.Days.Count == 1 && ok.Days[new DateTime(2026, 12, 12)] == 303, "daily report");
             Require(Query("legacy")?.Short?.Left == 57, "unsupported daily report");
+            Require(Query("switch-days") == null, "discard daily totals after account switch");
+            string early = "";
+            PointData published = null;
+            var stalled = Rpc.Query(exe, Path.Combine(dir, "slow-days"), true, 1500,
+                key => early = key, row => published = row);
+            Require(SpinWait.SpinUntil(() => Volatile.Read(ref published) != null, 1200) && !stalled.IsCompleted &&
+                early == ok.AccountKey && published.AccountKey == early, "identity and verified quota precede stalled daily totals");
+            Require(stalled.GetAwaiter().GetResult()?.Short?.Left == 57, "daily timeout keeps verified quota");
+            published = null;
+            Require(Rpc.Query(exe, Path.Combine(dir, "switch"), true, 4000, null,
+                row => published = row).GetAwaiter().GetResult() == null && published == null, "no early publish across identities");
             Require(Query("normal", false).Days == null, "daily report opt-in");
             Require(Query("error") == null, "unauthenticated");
             var clock = Stopwatch.StartNew();
@@ -752,6 +840,36 @@ namespace Noun
             Require(!account && local && days[yesterday] == 27818306, "account disabled keeps local history");
         }
 
+        static void WindowUsage()
+        {
+            var engine = new Engine(new Preferences(), true);
+            var day = new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Local);
+            long midnight = new DateTimeOffset(day).ToUnixTimeSeconds();
+            long now = midnight + 43200;
+            engine.Data.Five = new Window { Seen = now, End = now + 3600, Used = 38 };
+            Require(Dashboard.Usage(engine, 0, now) == (-1d, -1d, 0, 38d),
+                "live usage is separate even without settlements");
+            void Add(long end, double used, double unused) =>
+                engine.Data.Closed[end.ToString()] = new[] { used, unused, end - 5d };
+            Add(midnight, 100, 0);
+            Add(now, 70, 30);
+            Add(now + 1, 80, 20);
+            Add(midnight - 2 * 86400, 40, 60);
+            Add(midnight - 29 * 86400, 10, 90);
+            Add(midnight - 30 * 86400, 0, 100);
+            Require(Dashboard.Usage(engine, 0, now) == (85d, 30d, 2, 38d), "today through now inclusive");
+            Require(Dashboard.Usage(engine, 1, now) == (70d, 90d, 3, 38d), "week from Monday midnight");
+            Require(Dashboard.Usage(engine, 2, now) == (55d, 180d, 4, 38d), "month from first midnight");
+            engine.Data.Five.Used = 49;
+            Require(Dashboard.Usage(engine, 1, now) == (70d, 90d, 3, 49d), "live progress cannot change average");
+            engine.Data.Five.End = now;
+            Require(Dashboard.Usage(engine, 0, now).current == -1, "expired live usage is unknown");
+            engine.Data.WeeklyOnly = true;
+            engine.Data.Week = new Window { Seen = now, End = now + 60000, Used = 17 };
+            engine.Data.WeeklyClosed[midnight.ToString()] = new[] { 90d, -1d, midnight - 1d };
+            Require(Dashboard.Usage(engine, 2, now) == (90d, -1d, 1, 17d), "weekly-only and unknown loss");
+        }
+
         static void AnnualActivity()
         {
             var p = new Preferences { AccountDays = true };
@@ -842,6 +960,11 @@ namespace Noun
                 d.Show();
                 settings.Show();
                 Require(d.IsHandleCreated && settings.IsHandleCreated, "offscreen child handles");
+                settings.ApplyDisplay(desktop.Bounds, 1.25f);
+                var originalFont = settings.Font;
+                settings.ApplyDisplay(desktop.Bounds, 1.26f);
+                Require(ReferenceEquals(originalFont, settings.Font) && settings.Font.GetHeight(96) > 0,
+                    "equal pixel sizes keep a usable font across display changes");
                 var buttons = settings.Controls.OfType<Button>().ToArray();
                 foreach (var size in screens)
                 foreach (float dpi in new[] { 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 1f })
@@ -850,6 +973,8 @@ namespace Noun
                     var anchor = new Point(3000, 2400);
                     d.ApplyDisplay(area, dpi, anchor);
                     settings.ApplyDisplay(area, dpi);
+                    Require(settings.Font.Unit == GraphicsUnit.Pixel &&
+                        settings.Font.Size == Math.Round(13 * settings.ClientSize.Width / 512d), "settings text uses integer pixel sizes");
                     Require(area.Contains(d.Bounds) && area.Contains(settings.Bounds), "dialogs remain on negative-coordinate display");
                     Require(buttons.All(b => settings.ClientRectangle.Contains(b.Bounds)) &&
                         settings.AcceptButton == null && buttons.Length == 2 && settings.CancelButton != null, "footer controls fit");
@@ -922,6 +1047,26 @@ namespace Noun
             e.Accept(Snap(a, 2, 15), true);
             e.Persist();
             string pathA = e.Ledger;
+            var boot = new Engine(p, trackAccounts: true);
+            using (var view = new Painter(boot))
+            {
+                Require(view.EstimateStatus() == "同步中" && !boot.PreviewAccount(b,n), "startup never borrows another account");
+                Require(!boot.PreviewAccount(a,n+9100), "expired cache never shown as restored quota");
+                Require(boot.PreviewAccount(a,n+4) && boot.Money(n+4) == 85 && view.Source().Contains("缓存"),
+                    "current account cache available before live quota");
+                string original = File.ReadAllText(pathA);
+                boot.Accept(new PointData { At = n+4, Tokens = 2, USD = 10 }, true);
+                boot.Persist();
+                Require(boot.Data.PaidSince == 0 && boot.Data.RunningUsd == 0 && boot.Total == 2 &&
+                    File.ReadAllText(pathA) == original, "read-only preview cannot attribute new tokens or persist");
+                boot.Accept(Snap(a,5,18),true);
+                boot.LastSync = n+5; // Host records completion after accepting the verified snapshot.
+                Require(!boot.Previewing && boot.Money(n+5) == 82 && view.Source().Contains("账户"), "verified result replaces cache");
+                boot.SelectAccount("");
+                Require(boot.Money(n+5) == null && view.EstimateStatus() == "同步中", "failure hides preview");
+                boot.Accept(Snap(b,6,15),true);
+                Require(view.EstimateStatus() == "校准中", "verified new account learns separately");
+            }
             Require(e.Capacity == 100 && !File.ReadAllText(pathA).Contains("example.test"), "account A private ledger");
             e.CloudDays[DateTime.Today] = 42;
             Spend(3, 99);
@@ -1210,13 +1355,13 @@ namespace Noun
                 1.5f
             })
             {
-                foreach (int mode in Enumerable.Range(0, 6))
+                foreach (int mode in Enumerable.Range(0, 8))
                 {
                     p.Style = mode;
                     a.Mini = mode == 3;
                     a.Hover = false;
-                    a.Width = mode == 2 ? 58 : mode == 3 ? Painter.StripWidth : 292;
-                    a.Height = mode == 2 ? 58 : mode == 3 ? Painter.StripHeight : 24;
+                    a.Width = a.GaugeLayout ? a.GaugeSize.Width : mode == 3 ? Painter.StripWidth : 292;
+                    a.Height = a.GaugeLayout ? a.GaugeSize.Height : mode == 3 ? Painter.StripHeight : 24;
                     using (var b = a.Frame(scale))
                         Require(b.Height == Math.Round(a.Height * scale), "size");
                     using (var region = a.WindowRegion(scale))
@@ -1240,6 +1385,31 @@ namespace Noun
                 }
             }
 
+            foreach (int mode in new[] { 2, 6, 7 })
+            {
+                var gaugeEngine = new Engine(new Preferences { Style = mode, DisableRpc = true }, true);
+                gaugeEngine.Data.Five = new Window { Seen = n, End = n + 7200, Used = 23.6 };
+                gaugeEngine.Data.Week = new Window { Seen = n, End = n + 360000, Used = 58.8 };
+                using (var gauge = new Painter(gaugeEngine))
+                foreach (bool weekly in new[] { false, true })
+                {
+                    gaugeEngine.Data.WeeklyOnly = weekly;
+                    gauge.Width = gauge.BaseWidth = gauge.GaugeSize.Width;
+                    gauge.Height = gauge.BaseHeight = gauge.GaugeSize.Height;
+                    gauge.Reveal = 0;
+                    using (var snap = gauge.Frame(2))
+                    {
+                        Require(snap.GetPixel(0, 0).A == 0 && snap.GetPixel(snap.Width / 2, snap.Height / 2).A > 0,
+                            "gauge glass and transparent corners");
+                        snap.Save(Path.Combine(dir, "gauge-" + mode + (weekly ? "-week" : "") + ".png"));
+                    }
+                    gauge.Reveal = .3f;
+                    gauge.Width += (gauge.DetailWidth - gauge.Width) * gauge.Reveal;
+                    gauge.Height += (Painter.DetailHeight - gauge.Height) * gauge.Reveal;
+                    using (var mid = gauge.Frame(1.25f))
+                        Require(mid.Width > gauge.BaseWidth * 1.25f, "gauge hover transition");
+                }
+            }
             foreach (bool english in new[] { false, true })
             {
                 var prefs = new Preferences { English = english, Style = 4, Theme = 3, Fx = 7.3, NoWater = true };
@@ -1267,7 +1437,7 @@ namespace Noun
                         Require(switches[1].Name == "TimeMarker" && switches[1].Checked, "time marker defaults on");
                         switches[1].Checked = false;
                         switches[2].Checked = true;
-                        Require(groups[0].Controls.OfType<RadioButton>().Count() == 4, "legacy position card retained");
+                        Require(groups[0].Controls.OfType<RadioButton>().Count() == 6, "legacy position card retained");
                         Require(startup.Enabled, "startup enabled before closing");
                         Require(prefs.NoShrink && prefs.HideTimeMarker, "switches apply while open");
                         groups[1].Controls.OfType<RadioButton>().Single(r => !r.Checked).Checked = true;
@@ -1315,7 +1485,7 @@ namespace Noun
                         var page = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible && panel.Controls.Count > 0);
                         var cards = page.Controls.OfType<Panel>().OrderBy(g => g.Top).First().Controls.OfType<RadioButton>().ToArray();
                         var toggle = page.Controls.OfType<CheckBox>().Single(c => c.Name == "AutoStart");
-                        Require(cards.Length == 3 && cards[0].Checked && toggle.Checked, "three position cards and current shortcut");
+                        Require(cards.Length == 5 && cards[0].Checked && toggle.Checked, "five position cards and current shortcut");
                         toggle.Checked = false;
                         using (var b = new Bitmap(dialog.Width, dialog.Height))
                         {
@@ -1329,6 +1499,18 @@ namespace Noun
                     };
                     dialog.ShowDialog();
                     Require(Directory.GetFiles(startupDir).Length == 0, "no shortcut residue");
+                }
+                using (var dialog = new Settings(engine, true, installed))
+                using (var probe = new CardPaintProbe())
+                {
+                    dialog.Show();
+                    var page = dialog.Controls.OfType<Panel>().Single(panel => panel.Visible && panel.Controls.Count > 0);
+                    var group = page.Controls.OfType<Panel>().OrderBy(g => g.Top).First();
+                    foreach (float dpi in new[] { 1f, 1.25f, 1.5f })
+                    {
+                        dialog.ApplyDisplay(Screen.PrimaryScreen.WorkingArea, dpi);
+                        foreach (var card in group.Controls.OfType<RadioButton>()) probe.CheckCaption(card);
+                    }
                 }
                 using (var dialog = new Settings(engine, true, installed))
                 {
@@ -1372,6 +1554,7 @@ namespace Noun
             var dir = Directory.CreateDirectory(Path.Combine(args.Length > 0 ? args[0] : Path.GetTempPath(), "NOUN-test-" + Guid.NewGuid().ToString("N"))).FullName;
             Preferences.Dir = dir;
             Console.WriteLine(dir);
+            AnimationTests();
             AccountIsolation(dir);
             Pace(dir);
             Subscriptions(dir);
@@ -1388,6 +1571,7 @@ namespace Noun
             ExhaustionEvents();
             TodayTotals();
             AnnualActivity();
+            WindowUsage();
             DisplayTests(dir);
             Render(dir);
             Console.WriteLine("PASS: " + count);
