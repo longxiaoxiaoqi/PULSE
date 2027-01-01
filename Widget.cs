@@ -133,14 +133,62 @@ namespace Noun
             return Shape(.35f + CueInset, .25f, Width - .7f - 2*CueInset, Height - .75f, radius, p.Style == 0 || CueDocked || Mini || BaseHeight == StripHeight);
         }
 
-        public Region WindowRegion(float scale)
+        public Region WindowRegion(float scale, Bitmap fringe = null)
         {
+            // The backdrop has a binary clip. Reserve only fully covered pixels for it,
+            // and put fractional coverage on the unblurred, click-through edge layer.
+            const int samples = 4;
+            int width = (int)Math.Round(Width * scale), height = (int)Math.Round(Height * scale);
+            var left = new int[height * samples];
             using (var path = Outline())
-            using (var transform = new Matrix())
+            using (var transform = new Matrix(width * samples / Width, 0, 0,
+                height * samples / (Height - .75f), 0, -.25f * height * samples / (Height - .75f)))
             {
-                transform.Scale(scale, scale);
                 path.Transform(transform);
-                return new Region(path);
+                using (var mask = new Region(path))
+                using (var identity = new Matrix())
+                foreach (var scan in mask.GetRegionScans(identity))
+                    for (int y = Math.Max(0,(int)scan.Top); y < Math.Min(left.Length,(int)scan.Bottom); y++)
+                        left[y] = (int)scan.Left;
+            }
+            // All widget outlines are horizontally symmetric and have one span per row.
+            // Downsample just the two boundaries, not the text or the interior.
+            if (fringe != null)
+                using (var g = Graphics.FromImage(fringe)) g.Clear(Color.Transparent);
+            using (var spans = new GraphicsPath())
+            {
+                int previous = -1, start = 0;
+                for (int y = 0; y <= height; y++)
+                {
+                    int inset = -1;
+                    if (y < height)
+                    {
+                        int min = width * samples, max = 0;
+                        for (int i = 0; i < samples; i++)
+                        {
+                            int x = left[y * samples + i];
+                            min = Math.Min(min,x);
+                            max = Math.Max(max,x);
+                        }
+                        inset = (max + samples - 1) / samples;
+                        if (fringe != null)
+                        for (int x = min / samples; x < inset; x++)
+                        {
+                            int coverage = 0;
+                            for (int i = 0; i < samples; i++)
+                                coverage += Math.Max(0, Math.Min(samples, (x+1)*samples - left[y*samples+i]));
+                            var rim = C(0xe5f5f7, coverage * 212 / (samples*samples));
+                            fringe.SetPixel(x,y,rim);
+                            fringe.SetPixel(width-1-x,y,rim);
+                        }
+                    }
+                    if (inset == previous) continue;
+                    if (y > start && width > 2*previous)
+                        spans.AddRectangle(new Rectangle(previous,start,width-2*previous,y-start));
+                    start = y;
+                    previous = inset;
+                }
+                return new Region(spans);
             }
         }
 
@@ -222,7 +270,7 @@ namespace Noun
                     if (Cue.HasValue)
                         CueArt.Inside(g, Cue.Value, CueProgress, w, h, Countdown(e.Data.MainWindow(), Now, true));
                     g.ResetClip();
-                    using (var edge = new Pen(C(0xffffff, 136), .8f))
+                    using (var edge = new Pen(C(0xffffff, 105), .7f))
                         g.DrawPath(edge, shp);
                     if (Open > .5f && !p.NoGlint)
                         using (var high = new Pen(C(0xffffff, (int)(140 * Ease(2 * Open - 1))), 1.2f))

@@ -230,7 +230,7 @@ namespace Noun
                 }
                 return;
             }
-            e.USD = ModelCost.Bill(e.Model, input, (long)u.Num("cached_input_tokens"), output, (long)u.Num("cache_write_input_tokens"), out e.Unknown);
+            e.USD = ModelCost.Bill(e.Model, input, (long)u.Num("cached_input_tokens"), output, (long)u.Num("cache_write_input_tokens"), out e.Unknown, out e.CostParts);
             string rid = p.Str("response_id");
             if (modern)
             {
@@ -251,6 +251,7 @@ namespace Noun
                     // with the actual response model before the engine sees the batch.
                     prior.Model = e.Model;
                     prior.USD = e.USD;
+                    prior.CostParts = e.CostParts;
                     prior.Unknown = e.Unknown;
                     return;
                 }
@@ -328,7 +329,36 @@ namespace Noun
             {
             }
 
-            return roots.Select(dir => Path.Combine(dir, "codex.exe")).FirstOrDefault(File.Exists);
+            return FindExecutable(roots, RegisteredCodexLocations);
+        }
+
+        // At sign-in the desktop process may not exist and its resources are not on PATH.
+        static IEnumerable<string> RegisteredCodexLocations()
+        {
+            var type = Type.GetType("Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType=WindowsRuntime", true);
+            dynamic manager = Activator.CreateInstance(type);
+            foreach (dynamic package in manager.FindPackagesForUser("", "OpenAI.Codex_2p2nqsd0c76g0"))
+                yield return (string)package.InstalledLocation.Path;
+        }
+
+        internal static string FindExecutable(IEnumerable<string> roots, Func<IEnumerable<string>> packages)
+        {
+            var existing = roots.Select(dir => Path.Combine(dir, "codex.exe")).FirstOrDefault(File.Exists);
+            if (existing != null) return existing;
+            try
+            {
+                foreach (string location in packages())
+                {
+                    if (string.IsNullOrWhiteSpace(location) || !Path.IsPathRooted(location)) continue;
+                    var path = Path.Combine(location, @"app\resources\codex.exe");
+                    if (File.Exists(path)) return path;
+                }
+            }
+            catch (Exception)
+            {
+                // Package registration may still be in progress. Let the normal retry run.
+            }
+            return null;
         }
 
         internal static PointData Decode(Map packet)
@@ -405,7 +435,7 @@ namespace Noun
                     };
                     proc.BeginErrorReadLine();
                     var writer = proc.StandardInput;
-                    writer.WriteLine("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"pulse_windows\",\"title\":\"PULSE\",\"version\":\"1.3.0\"}}}");
+                    writer.WriteLine("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"pulse_windows\",\"title\":\"PULSE\",\"version\":\"1.4.0\"}}}");
                     writer.Flush();
                     var watch = Stopwatch.StartNew();
                     PointData quota = null;

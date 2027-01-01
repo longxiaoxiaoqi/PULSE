@@ -12,7 +12,7 @@ using static Noun.Draw;
 [assembly: AssemblyTitle("PULSE")]
 [assembly: AssemblyProduct("PULSE")]
 [assembly: AssemblyDescription("PULSE Desktop for Windows 11")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 namespace Noun
 {
     static class App
@@ -209,7 +209,9 @@ namespace Noun
         readonly Stopwatch watch = Stopwatch.StartNew();
         Screen screen;
         float scale = 1, monitorScale = 1, zoom;
-        (float width, float height, float dpi, int style, bool mini, bool hover, float inset) clipKey;
+        (float width, float height, float dpi, int style, bool mini, bool docked, float inset, float reveal) clipKey;
+        readonly OverlayWindow rim = new OverlayWindow();
+        Bitmap rimImage;
         readonly QuotaSchedule quota = new QuotaSchedule();
         StripActivity activity = new StripActivity();
         readonly ExhaustionCue cue = new ExhaustionCue();
@@ -285,6 +287,7 @@ namespace Noun
                     cue.Cancel();
                     var pt = Cursor.Position;
                     Location = new Point(orig.X + pt.X - start.X, orig.Y + pt.Y - start.Y);
+                    if (rim.Visible) rim.Location = Location;
                 }
 
                 if (art.Hover && !p.NoGlint)
@@ -396,6 +399,8 @@ namespace Noun
             tray.Dispose();
             menu?.Dispose();
             art.Dispose();
+            rim.Dispose();
+            rimImage?.Dispose();
             surface?.Dispose();
             logo.Dispose();
             if (hotkey)
@@ -843,6 +848,7 @@ namespace Noun
                 cue.Cancel();
                 cue.Layout(false, true, n, ms);
                 stripPointer = null;
+                if (rim.Visible) rim.Hide();
                 if (Visible)
                     Hide();
                 frame.Interval = 320;
@@ -974,10 +980,15 @@ namespace Noun
         void UpdateGlassRegion()
         {
             // Windows applies the backdrop to the whole HWND, including transparent pixels.
-            var key = (art.Width, art.Height, scale, p.Style, art.Mini, art.Hover, art.CueInset);
+            var key = (art.Width, art.Height, scale, p.Style, art.Mini, art.CueDocked, art.CueInset, art.Reveal);
             if (clipKey.Equals(key))
+            {
+                if (!rim.Visible) rim.PresentOverlay(this, rimImage, Location);
+                else if (rim.Location != Location) rim.Location = Location;
                 return;
-            Region = art.WindowRegion(scale);
+            }
+            Region = art.WindowRegion(scale, Win.Surface(ref rimImage, Size));
+            rim.PresentOverlay(this, rimImage, Location);
             clipKey = key;
         }
     }

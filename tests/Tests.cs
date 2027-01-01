@@ -117,6 +117,17 @@ namespace Noun
             Require(reader.Poll().Count == 0, "incomplete record");
             File.AppendAllText(file, modern.Replace("one", "two") + "}\n");
             Require(reader.Poll().Sum(row => row.Tokens) == 1100, "resume partial");
+            var noRoots = Array.Empty<string>();
+            var packageDir = Path.Combine(dir, "package");
+            var resources = Directory.CreateDirectory(Path.Combine(packageDir, "app", "resources")).FullName;
+            var packagedExe = Path.Combine(resources, "codex.exe");
+            Require(Rpc.FindExecutable(noRoots, () => new[] { packageDir }) == null, "missing packaged CLI");
+            Require(Rpc.FindExecutable(noRoots, () => throw new UnauthorizedAccessException()) == null, "package lookup failure allows retry");
+            File.WriteAllText(packagedExe, "");
+            Require(Rpc.FindExecutable(noRoots, () => new[] { dir, packageDir }) == packagedExe, "cold start without desktop or PATH");
+            var priorExe = Path.Combine(dir, "codex.exe");
+            File.WriteAllText(priorExe, "");
+            Require(Rpc.FindExecutable(new[] { dir }, () => new[] { packageDir }) == priorExe, "existing CLI keeps priority");
             var data = Rpc.Decode(Json.Read("{\"result\":{\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"windowDurationMins\":10080,\"usedPercent\":10,\"resetsAt\":2000000000},\"secondary\":{\"windowDurationMins\":300,\"usedPercent\":6,\"resetsAt\":2000000010}}}}}"));
             Require(data.Short.Used == 6 && data.Long.Used == 10, "bucket by duration");
             Require(Rpc.Decode(Json.Read("{\"result\":{\"rateLimits\":{\"primary\":{\"windowDurationMins\":15,\"usedPercent\":10,\"resetsAt\":2000000000}}}}")) == null, "ignore other durations");
@@ -1364,9 +1375,26 @@ namespace Noun
                     a.Height = a.GaugeLayout ? a.GaugeSize.Height : mode == 3 ? Painter.StripHeight : 24;
                     using (var b = a.Frame(scale))
                         Require(b.Height == Math.Round(a.Height * scale), "size");
-                    using (var region = a.WindowRegion(scale))
+                    int px = (int)Math.Round(a.Width * scale), py = (int)Math.Round(a.Height * scale);
+                    using (var edge = new Bitmap(px, py, PixelFormat.Format32bppPArgb))
+                    using (var region = a.WindowRegion(scale, edge))
+                    {
                         Require(region.IsVisible(a.Width * scale / 2, a.Height * scale / 2)
                             && (mode != 2 || !region.IsVisible(2, 2)), "glass clip keeps center and trims ring corners");
+                        bool symmetric = true, separate = true;
+                        var levels = new bool[256];
+                        for (int y = 0; y < py; y++)
+                        for (int x = 0; x <= px / 2; x++)
+                        {
+                            byte alpha = edge.GetPixel(x,y).A;
+                            symmetric &= alpha == edge.GetPixel(px - 1 - x,y).A;
+                            if (alpha == 0) continue;
+                            levels[alpha] = true;
+                            separate &= !region.IsVisible(x,y) && !region.IsVisible(px - 1 - x,y);
+                        }
+                        Require(symmetric && separate && !levels[255] && levels.Count(v => v) >= 2,
+                            "partial edge coverage outside blur, style " + mode + " scale " + scale);
+                    }
                 }
 
                 p.Style = 0;
@@ -1542,6 +1570,55 @@ namespace Noun
         }
 
         [STAThread]
+        static void PhaseCalibration(string dir)
+        {
+            var f = new PhaseEstimate { Robust = 90, Bayesian = 30 };
+            f.Begin(1000, 17);
+            f.Begin(1100, 23);
+            foreach (var pair in new[] { (0, 60d), (5, 67.5), (10, 75d), (15, 78.75), (20, 82.5), (30, 90d), (40, 90d) })
+                Require(f.Combine(60, 17 + pair.Item1) == pair.Item2, "phase interpolation " + pair.Item1);
+            f.Begin(2000, 2);
+            Require(f.Combine(60, 2) == 60, "new period starts at first observation");
+            var p = new Preferences { Home = Path.Combine(dir, "phase"), Fx = 1 };
+            var e = new Engine(p, true, true);
+            long n = Json.Now;
+            string a = new string('a', 64), b = new string('b', 64);
+            PointData Snap(int t, int used, string key) => new PointData { At = n+t, Plan = "plus", AccountKey = key,
+                Short = new Window { Official = true, Seen = n+t, End = n+6000, Used = used } };
+            e.Accept(Snap(0, 10, a), true);
+            for (int i = 1; i <= 3; i++)
+            {
+                e.Accept(new PointData { At = n+2*i-1, Model = i == 2 ? "gpt-6.3-astra" : "gpt-6-astra",
+                    Tokens = 100, USD = .1*i+.06, CostParts = new[] { .1*i, .02, .04 } }, true);
+                var snap = Snap(2*i, 10+5*i, a);
+                e.Accept(snap, true);
+                e.Accept(snap, true);
+                Require(e.Data.Fusion.Rows.Count == i, "learn once per completed segment");
+                if (i == 2)
+                {
+                    e.Persist();
+                    e = new Engine(p, trackAccounts: true);
+                    e.Accept(snap, true);
+                }
+            }
+            f = e.Data.Fusion;
+            Require(Math.Abs(f.Robust - 5.730721734089342) < 1e-9 &&
+                Math.Abs(f.Bayesian - 3.861954761270093) < 1e-9, "mixed model prototype after restart");
+            Require(f.Origin == 10 && Math.Abs(e.Capacity.Value - f.Combine(5.2, 25)) < 1e-9, "phase survives restart");
+            var saved = e.Capacity;
+            e.Accept(Snap(7, 25, b), true);
+            Require(e.Data.Fusion.Rows.Count == 0 && !e.Capacity.HasValue, "no shared model between accounts");
+            e.Accept(Snap(8, 25, a), true);
+            Require(e.Capacity == saved, "resume original phase");
+            var changed = Snap(9, 26, a);
+            changed.Plan = "pro";
+            e.Accept(changed, true);
+            Require(e.Data.Fusion.Rows.Count == 0 && !e.Capacity.HasValue, "plan resets regression");
+            var old = Path.Combine(dir, "legacy-phase.json");
+            File.WriteAllText(old, "{\"Samples\":[5]}");
+            Require(Json.Load<State>(old).Fusion.Combine(5, 90) == 5, "legacy fallback");
+        }
+
         public static void Main(string[] args)
         {
             if (args.FirstOrDefault() == "app-server")
@@ -1556,6 +1633,7 @@ namespace Noun
             Console.WriteLine(dir);
             AnimationTests();
             AccountIsolation(dir);
+            PhaseCalibration(dir);
             Pace(dir);
             Subscriptions(dir);
             QuotaTiming();

@@ -109,12 +109,19 @@ namespace Noun
         public double RunningUsd, PaidSince;
         public long BaselineEnd, LastPricedAt;
         public double Baseline = -1;
+        PhaseEstimate fusion;
+        public PhaseEstimate Fusion
+        {
+            get => fusion ?? (fusion = new PhaseEstimate());
+            set => fusion = value;
+        }
     }
 
     internal class PointData
     {
         public long At, Tokens;
         public double USD;
+        public double[] CostParts;
         public Window Short, Long;
         public string Plan = "";
         public bool SingleWeek;
@@ -153,7 +160,11 @@ namespace Noun
     {
         // Standard USD per million. Cached reads are a subset of input. Output includes reasoning.
         public static double Bill(string model, long input, long cached, long output, long writes, out bool unknown)
+            => Bill(model, input, cached, output, writes, out unknown, out _);
+
+        public static double Bill(string model, long input, long cached, long output, long writes, out bool unknown, out double[] parts)
         {
+            parts = null;
             unknown = false;
             double i, c, o;
             switch (model ?? "")
@@ -199,6 +210,7 @@ namespace Noun
 
             cached = Math.Min(input, Math.Max(0, cached));
             writes = Math.Min(input - cached, Math.Max(0, writes));
+            parts = new[] { ((input - cached) * i + writes * i * .25) / 1e6, cached * c / 1e6, output * o / 1e6 };
             return ((input - cached) * i + cached * c + output * o + writes * i * .25) / 1000000;
         }
     }
@@ -243,7 +255,7 @@ namespace Noun
                     default:
                         if (Data.Samples.Count == 0)
                             return null;
-                        return WeightedCapacity() * P.Fx;
+                        return Data.Fusion.Combine(WeightedCapacity(), Data.MainWindow().Used) * P.Fx;
                 }
             }
         }
@@ -287,9 +299,13 @@ namespace Noun
                 s.CalibrationEnd = s.BaselineEnd;
             bool reset = s.Baseline < 0 || Math.Abs(s.CalibrationEnd - w.End) > DriftSeconds;
             if (reset)
+            {
                 s.CalibrationEnd = w.End;
+                s.Fusion.Begin(w.End, w.Used);
+            }
             else
             {
+                if (s.Fusion.End == 0) s.Fusion.Begin(w.End, s.Baseline);
                 double delta = w.Used - s.Baseline;
                 if (delta < 3)
                     return;
@@ -301,6 +317,7 @@ namespace Noun
                     var top = s.ModelSpend.OrderByDescending(pair => pair.Value).FirstOrDefault();
                     s.SampleModels.Add(top.Key ?? "");
                     s.Samples.Add(sample);
+                    s.Fusion.Learn(delta, s.RunningUsd);
                     if (s.Samples.Count > SampleLimit)
                     {
                         s.Samples.RemoveAt(0);
@@ -312,6 +329,7 @@ namespace Noun
             s.BaselineEnd = w.End;
             s.RunningUsd = 0;
             s.ModelSpend.Clear();
+            s.Fusion.ClearPending();
         }
 
         public double? Money(long now)
@@ -402,6 +420,7 @@ namespace Noun
                 Data.Baseline = -1;
                 Data.CalibrationEnd = Data.BaselineEnd = Data.LastPricedAt = 0;
                 Data.ModelSpend.Clear();
+                Data.Fusion.ClearPending();
                 Data.RunningUsd = 0;
                 if (!resume) Data.PaidSince = 0;
             }
@@ -485,6 +504,7 @@ namespace Noun
                     s.Week = new Window();
                     s.WeeklyOnly = weekly;
                     s.Samples.Clear();
+                    s.Fusion = new PhaseEstimate();
                     s.SampleModels.Clear();
                     s.ModelSpend.Clear();
                     s.RunningUsd = s.PaidSince = 0;
@@ -533,6 +553,7 @@ namespace Noun
                 if (attributable && at >= old.Seen && old.End > at)
                 {
                     s.RunningUsd += e.USD;
+                    s.Fusion.Add(e);
                     if (e.USD > 0 && !string.IsNullOrEmpty(e.Model))
                     {
                         s.ModelSpend.TryGetValue(e.Model, out double amount);

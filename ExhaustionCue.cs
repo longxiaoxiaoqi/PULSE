@@ -143,9 +143,9 @@ namespace Noun
         }
     }
 
-    internal sealed class CueLayer : Form
+    internal class OverlayWindow : Form
     {
-        Bitmap surface;
+        protected Bitmap surface;
         protected override void Dispose(bool disposing)
         {
             if (disposing) surface?.Dispose();
@@ -164,7 +164,7 @@ namespace Noun
             }
         }
 
-        internal CueLayer()
+        internal OverlayWindow()
         {
             FormBorderStyle = FormBorderStyle.None;
             AutoScaleMode = AutoScaleMode.None;
@@ -172,11 +172,25 @@ namespace Noun
             StartPosition = FormStartPosition.Manual;
         }
 
+        internal bool PresentOverlay(Form owner, Bitmap image, Point origin)
+        {
+            if (!Visible) Bounds = new Rectangle(origin, image.Size);
+            if (!Win.Present(Handle, image, origin)) return false;
+            if (!Visible)
+            {
+                Show(owner);
+                Win.RaiseWidget(Handle);
+            }
+            return true;
+        }
+    }
+
+    internal sealed class CueLayer : OverlayWindow
+    {
         internal bool PaintFrame(Form owner, Rectangle widget, float scale, CueKind kind, float progress)
         {
             int width = (int)Math.Ceiling(136 * scale), height = (int)Math.Ceiling(82 * scale);
             var origin = new Point(widget.Left + (widget.Width - width) / 2, widget.Bottom);
-            if (!Visible) Bounds = new Rectangle(origin, new Size(width, height));
             var image = Win.Surface(ref surface, new Size(width, height));
             using (var g = Graphics.FromImage(image))
             {
@@ -186,14 +200,7 @@ namespace Noun
                 g.TranslateTransform(68, 0);
                 CueArt.Outside(g, kind, progress);
             }
-            if (!Win.Present(Handle, image, origin)) return false;
-            if (!Visible)
-            {
-                Show(owner);
-                // Form.TopMost may activate a newly created layer. Raise once with SWP_NOACTIVATE.
-                Win.RaiseWidget(Handle);
-            }
-            return true;
+            return PresentOverlay(owner, image, origin);
         }
 
     }

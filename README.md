@@ -9,11 +9,11 @@ PULSE · Windows 11 desktop widget for Codex quota, token activity and usage his
 
 <p align="center"><sub>首次启动 · 点击「开始使用」收起欢迎窗，悬停在额度条上查看详情。图中为示例数据。</sub></p>
 
-## Windows 11 x64 下载 · PULSE v1.3.0
+## Windows 11 x64 下载 · PULSE v1.4.0
 
-[便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.3.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.3.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.3.0/SHA256SUMS.txt)
+[便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.4.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.4.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.4.0/SHA256SUMS.txt)
 
-[更新日志](CHANGELOG.md) · [上版 PULSE v1.2.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.2.0) · [历史版本 NOUN v1.0.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.0.0)
+[更新日志](CHANGELOG.md) · [上版 PULSE v1.3.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.3.0) · [历史版本 NOUN v1.0.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.0.0)
 
 升级前请从托盘退出旧版 PULSE 或 NOUN。使用过旧版 MSI 的用户请先卸载旧版本，再安装新版。个人设置和统计会保留。开启账户接口后，每个账号将独立校准，旧版账本不会自动归给当前账号。
 
@@ -103,7 +103,9 @@ PULSE 自动识别账号返回的窗口，无需选择套餐。按 [OpenAI 共�
 
 默认参考 [OpenAI API 标准价格](https://developers.openai.com/api/docs/pricing)，将输入、缓存和输出折算为美元等值。在同一主窗口（5 小时或一周）内，已用额度比校准起点增加至少 3 个百分点时，用本段本机 API 等值除以消耗比例推算满额。校准允许重置时间相对初始观测前后偏移最多 5 分钟，倒计时仍按最新观测显示。
 
-最近最多 25 个有效样本取加权中位数。每隔 5 个样本，权重减半。样本中 API 等值最高的模型与当前校准段主模型（仅日志时为最近响应模型）相同时，权重再乘 3。满额估值乘以保存的人民币汇率和剩余比例得到剩余等值。默认按本地 Token 预扣，额度更新后重新对齐。首次没有样本时显示「校准中」。仅日志模式下旧账本保留原样本，产生新样本前沿用普通中位数，之后旧样本只参与时间加权。
+默认估值采用分阶段融合。以本窗口首次有效观测为起点，先对加权中位数、分模型稳健回归和贝叶斯递推估值取平均。随后将这个平均值与分模型稳健回归结果混合。已用额度相对起点增加 0、5、10、20、30 个百分点时，额外分配给稳健回归的混合权重分别为 0%、25%、50%、75%、100%，中间线性过渡，达到 30 个百分点后只用稳健回归。满额估值乘以保存的人民币汇率和剩余比例得到剩余等值。默认按本地 Token 预扣，额度更新后重新对齐。
+
+加权中位数使用最近最多 25 个有效样本，每隔 5 个样本权重减半，主模型匹配时权重乘 3。稳健回归使用最近最多 60 个完整校准段，按模型分别累计非缓存输入、缓存输入和输出的 API 等值。各账号账本保存各自的回归样本与递推状态。旧账本保留原样本，缺少分项的历史段不补算，回归结果不可用时沿用原估值。首次没有样本时显示「校准中」。仅日志模式下没有模型标签的旧样本在产生新样本前沿用普通中位数，之后只参与时间加权。
 
 旧配置中的最新样本、自定义满额和月费分摊仍然有效。内置汇率 7、月费 140 元和自定义满额 100 元均为示例。价格是编译时快照，详见 `Core.cs`。仅对已知模型估价，缓存写入按短时写入近似。远程用量、价格变化、服务等级及未知模型会影响结果。
 

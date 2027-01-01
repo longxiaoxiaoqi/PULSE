@@ -45,6 +45,13 @@ namespace Noun
                 check.Start();
                 Options();
                 if (!done) throw new InvalidDataException("Live widget restoration failed");
+                if (!rim.Visible || rim.Owner != this || rim.Bounds != Bounds ||
+                    (GetWindowLong(rim.Handle, -20) & 0x08000020) != 0x08000020)
+                    throw new InvalidDataException("Glass rim must follow the widget without activation or input");
+                Toggle();
+                if (rim.Visible) throw new InvalidDataException("Hidden widget left a visible rim");
+                Toggle();
+                if (!rim.Visible || rim.Bounds != Bounds) throw new InvalidDataException("Glass rim restoration failed");
                 Console.WriteLine("Settings: live rings, flow, arc, language and dock verified");
             }
         }
