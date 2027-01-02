@@ -1,5 +1,9 @@
 # PULSE 当前进度 · 2027-01-02
 
+## 开发版 · 09 极简脉冲
+
+暖白底深青脉冲图标使用 tools/BuildIcon.ps1 生成，覆盖 16 至 256 像素，托盘小尺寸加粗。便携构建 1244 项断言及原生窗口冒烟通过，已备份并更新本机程序，核对进程响应及自启路径。未发布新安装包，保留历史下载。
+
 ## PULSE v1.4.0
 
 [下载文件](downloads/v1.4.0/) · [版本记录](CHANGELOG.md) · [GitHub Release](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.4.0)
