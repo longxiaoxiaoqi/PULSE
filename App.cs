@@ -433,6 +433,7 @@ namespace Noun
             if (dash == null || dash.IsDisposed)
             {
                 dash = new Dashboard(e);
+                dash.PeriodChanged += Save;
                 dash.Show();
             }
             else if (dash.WindowState == FormWindowState.Minimized)

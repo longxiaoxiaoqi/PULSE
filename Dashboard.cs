@@ -12,7 +12,10 @@ namespace Noun
     {
         readonly Bitmap logo;
         readonly Engine e;
-        int period = 1, pick = -1, cell = -1;
+        int period, pick = -1, cell = -1;
+        internal int SelectedPeriod => period;
+        internal event Action PeriodChanged;
+        internal const int LogicalHeight = 622;
         const int Tabs = 432, TabWidth = 62, PlotLeft = 290, PlotRight = 674, HeatTop = 453;
         float scale => ClientSize.Width / 732f;
         int hot = -1;
@@ -21,6 +24,8 @@ namespace Noun
         public Dashboard(Engine engine)
         {
             e = engine;
+            int saved = e.P.DashboardPeriod;
+            period = saved >= 0 && saved <= 2 ? saved : 1;
             Text = T("PULSE   用量概览", "PULSE   Usage");
             Icon = Draw.Icon();
             using (var large = Draw.Icon(96))
@@ -33,7 +38,7 @@ namespace Noun
             muted = C(0x54687b);
             accent = C(0x087970);
             rule = Color.FromArgb(31, ink);
-            PrepareDisplay(new Size(732, 622));
+            PrepareDisplay(new Size(732, LogicalHeight));
             KeyDown += (o, a) =>
             {
                 if (a.KeyCode == Keys.Escape)
@@ -71,14 +76,6 @@ namespace Noun
             };
         }
 
-        protected override void OnSizeChanged(EventArgs e)
-        {
-            base.OnSizeChanged(e);
-            if (ClientSize.Width <= 0 || ClientSize.Height <= 0 || WindowState == FormWindowState.Minimized) return;
-            using (var path = Shape(0, 0, ClientSize.Width, ClientSize.Height, 20 * scale))
-                Region = new Region(path);
-        }
-
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
@@ -108,9 +105,16 @@ namespace Noun
 
         internal void SelectPeriod(int value)
         {
+            if (value < 0 || value > 2) return;
+            bool changed = period != value;
             period = value;
             pick = cell = -1;
             Invalidate();
+            if (changed)
+            {
+                e.P.DashboardPeriod = value;
+                PeriodChanged?.Invoke();
+            }
         }
 
         int Count => period == 0 ? 24 : period == 1 ? 7 : DateTime.DaysInMonth(DateTime.Today.Year, DateTime.Today.Month);
@@ -151,8 +155,8 @@ namespace Noun
             Setup(g);
             if (scale <= 0) return;
             g.ScaleTransform(scale, scale);
-            using (var b = new LinearGradientBrush(new Rectangle(0, 0, 732, 622), C(0xfbffff), C(0xebf3f9), 40f))
-                g.FillRectangle(b, 0, 0, 733, 624);
+            using (var b = new LinearGradientBrush(new Rectangle(0, 0, 732, LogicalHeight), C(0xfbffff), C(0xebf3f9), 40f))
+                g.FillRectangle(b, 0, 0, 733, LogicalHeight + 2);
             void Txt(string s, float x, float y, float w, float h, float size, Color c, bool bold = false, int a = 0) => Draw.Text(g, s, x, y, w, h, size, c, bold, a);
             void Panel(float x, float y, float width, float height, bool tinted)
             {
@@ -179,13 +183,16 @@ namespace Noun
             }
             if (hot == 3 || hot == 4)
                 Box(g, hot == 4 ? C(0xd93d48) : rule, hot == 4 ? 682 : 638, 20, 36, 34, 9);
-            using (var pen = new Pen(muted, 1.45f))
+            FineArt.Paint(g, new RectangleF(647,30,61,15), new { muted, close = hot == 4 }, layer =>
             {
-                g.DrawLine(pen, 650, 37, 662, 37);
-                if (hot == 4) pen.Color = Color.White;
-                g.DrawLine(pen, 695, 32, 705, 42);
-                g.DrawLine(pen, 695, 42, 705, 32);
-            }
+                using (var pen = new Pen(muted, 1.45f))
+                {
+                    layer.DrawLine(pen, 650, 37, 662, 37);
+                    if (hot == 4) pen.Color = Color.White;
+                    layer.DrawLine(pen, 695, 32, 705, 42);
+                    layer.DrawLine(pen, 695, 42, 705, 32);
+                }
+            });
             long now = Json.Now;
             DateTime today = Json.Local(now).Date;
             var start = PeriodStart(today, period);
@@ -229,7 +236,17 @@ namespace Noun
                 Txt(values[i], 41, y + 28, 175, 37, Math.Min(27, 250f / values[i].Length), i == 0 ? accent : ink, true);
             }
 
-            Txt(period != 0 && accountDays ? dailySource : localSource + " · " + e.FileCount, 44, 139, 171, 18, 11, muted);
+            bool mixed = period != 0 && accountDays;
+            string tokenSource = mixed
+                ? (localToday ? T("账户 + 本机", "Account + local") : T("账户日汇总", "Account daily"))
+                : T("本机", "Local") + " · " + e.FileCount;
+            Txt(tokenSource, 116, 86, 91, 20, 10, muted, false, 2);
+            var cache = e.CacheBetween(start, today);
+            string hitLabel = mixed ? T("本机缓存命中率", "Local cache hit") : T("缓存命中率", "Cache hit rate");
+            if (cache.Partial && cache.Input > 0)
+                hitLabel = T("本机命中率 · 部分", "Local hit · partial");
+            Txt(hitLabel, 44, 139, 112, 18, 11, muted);
+            Txt(cache.Rate, 156, 139, 51, 18, 11, accent, true, 2);
             string window = e.Data.WeeklyOnly ? "7D" : "5H";
             string liveLabel = e.Previewing ? T("缓存 ", "Cached ") + window :
                 T("当前 " + window + " 已用", window + " used");
@@ -259,7 +276,8 @@ namespace Noun
                 {
                     int y = bottom - i * height / 3;
                     Txt(Unit(max * i / 3), 239, y - 9, 46, 18, 10, muted, false, 2);
-                    g.DrawLine(grid, PlotLeft, y, PlotRight, y);
+                    float center = ((float)Math.Floor(y * scale) + .5f) / scale;
+                    g.DrawLine(grid, PlotLeft, center, PlotRight, center);
                 }
             }
 
@@ -276,10 +294,13 @@ namespace Noun
                 float y = bottom - h;
                 if (h > 0)
                 {
-                    using (var path = Shape(x - width / 2, y, width, h, 6))
-                    using (var fill = new LinearGradientBrush(new RectangleF(x - width / 2, y, width, h),
-                        focus ? C(0x0a9589) : C(0x5b87c2), focus ? C(0x0a9589) : C(0xaccbe9), 90f))
-                        g.FillPath(fill, path);
+                    FineArt.Paint(g, new RectangleF(x-width/2,y,width,h), new { focus }, layer =>
+                    {
+                        using (var path = Shape(x - width / 2, y, width, h, 6))
+                        using (var fill = new LinearGradientBrush(new RectangleF(x - width / 2, y, width, h),
+                            focus ? C(0x0a9589) : C(0x5b87c2), focus ? C(0x0a9589) : C(0xaccbe9), 90f))
+                            layer.FillPath(fill, path);
+                    });
                 }
                 else if (focus)
                     Box(g, accent, x - width / 2, bottom - 2, width, 2);

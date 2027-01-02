@@ -304,14 +304,6 @@ namespace Noun
             }
         }
 
-        protected override void OnSizeChanged(EventArgs e)
-        {
-            base.OnSizeChanged(e);
-            if (ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
-            using (var path = Draw.Shape(0, 0, ClientSize.Width, ClientSize.Height, ClientSize.Width * 20f / PageWidth))
-                Region = new Region(path);
-        }
-
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
@@ -427,59 +419,62 @@ namespace Noun
                 }
                 else
                 {
-                    using (var path = Draw.Shape(.5f, .5f, w - 1, 90, 13))
-                    using (var fill = new LinearGradientBrush(new RectangleF(0, 0, w, 91),
-                        Checked ? Draw.C(0xd8f6ef) : Color.White, Checked ? Draw.C(0xecfaf7) : Draw.C(0xfafdff), 30f))
-                    using (var border = new Pen(Checked || hover ? Draw.C(0x78cfc1) : Color.White))
+                    FineArt.Paint(g, new RectangleF(0,0,w,91), new { Position, Checked, hover }, layer =>
                     {
-                        g.FillPath(fill, path);
-                        g.DrawPath(border, path);
-                    }
+                        using (var path = Draw.Shape(.5f, .5f, w - 1, 90, 13))
+                        using (var fill = new LinearGradientBrush(new RectangleF(0, 0, w, 91),
+                            Checked ? Draw.C(0xd8f6ef) : Color.White, Checked ? Draw.C(0xecfaf7) : Draw.C(0xfafdff), 30f))
+                        using (var border = new Pen(Checked || hover ? Draw.C(0x78cfc1) : Color.White))
+                        {
+                            layer.FillPath(fill, path);
+                            layer.DrawPath(border, path);
+                        }
+                        float x = w / 2 - 30;
+                        using (var path = Draw.Shape(x, 15, 60, 35, 5))
+                        using (var pen = new Pen(Checked ? Draw.C(0x07877e) : Draw.C(0x6483a0), 1.5f))
+                        {
+                            layer.FillPath(Brushes.White, path);
+                            layer.DrawPath(pen, path);
+                            layer.DrawLine(pen, x + 30, 50, x + 30, 55);
+                            layer.DrawLine(pen, x + 20, 55, x + 40, 55);
+                            if (Position == 2)
+                            {
+                                pen.Width = 2.3f;
+                                pen.StartCap = pen.EndCap = LineCap.Round;
+                                pen.Color = Draw.C(0x0a988a);
+                                layer.DrawArc(pen, x + 20, 22, 20, 20, -90, 285);
+                                pen.Color = Draw.C(0x6089bd);
+                                layer.DrawArc(pen, x + 24, 26, 12, 12, -90, 215);
+                            }
+                            else if (Position == 6)
+                            {
+                                Draw.FillBox(layer, Draw.C(0x0a988a), x + 13, 27, 34, 3, 1.5f);
+                                Draw.FillBox(layer, Draw.C(0x6089bd), x + 13, 35, 23, 3, 1.5f);
+                            }
+                            else if (Position == 7)
+                            {
+                                pen.Width = 2.5f;
+                                pen.StartCap = pen.EndCap = LineCap.Round;
+                                pen.Color = Draw.C(0x0a988a);
+                                layer.DrawArc(pen, x + 10, 25, 17, 17, 140, 235);
+                                pen.Color = Draw.C(0x6089bd);
+                                layer.DrawArc(pen, x + 33, 25, 17, 17, 140, 180);
+                            }
+                            else if (Position == 3)
+                                Draw.FillBox(layer, pen.Color, x, 23, 5, 19);
+                            else
+                                Draw.FillBox(layer, Checked ? Draw.C(0x09877b) : Draw.C(0x6089bd), x + 12,
+                                    Position == 0 ? 15 : Position == 1 ? 29 : 43, 36, 7, 3);
+                            if (Checked)
+                            {
+                                Draw.FillBox(layer, Draw.C(0x0a9082), w - 25, 9, 16, 16, 8);
+                                pen.Width = 1.5f;
+                                pen.Color = Color.White;
+                                layer.DrawLines(pen, new[] { new PointF(w - 21, 17), new PointF(w - 18, 20), new PointF(w - 13, 14) });
+                            }
+                        }
+                    });
                     UiText(g, Text, 0, 60, w, 25, 13, ForeColor, Checked, 1);
-                    float x = w / 2 - 30;
-                    using (var path = Draw.Shape(x, 15, 60, 35, 5))
-                    using (var pen = new Pen(Checked ? Draw.C(0x07877e) : Draw.C(0x6483a0), 1.5f))
-                    {
-                        g.FillPath(Brushes.White, path);
-                        g.DrawPath(pen, path);
-                        g.DrawLine(pen, x + 30, 50, x + 30, 55);
-                        g.DrawLine(pen, x + 20, 55, x + 40, 55);
-                        if (Position == 2)
-                        {
-                            pen.Width = 2.3f;
-                            pen.StartCap = pen.EndCap = LineCap.Round;
-                            pen.Color = Draw.C(0x0a988a);
-                            g.DrawArc(pen, x + 20, 22, 20, 20, -90, 285);
-                            pen.Color = Draw.C(0x6089bd);
-                            g.DrawArc(pen, x + 24, 26, 12, 12, -90, 215);
-                        }
-                        else if (Position == 6)
-                        {
-                            Draw.Box(g, Draw.C(0x0a988a), x + 13, 27, 34, 3, 1.5f);
-                            Draw.Box(g, Draw.C(0x6089bd), x + 13, 35, 23, 3, 1.5f);
-                        }
-                        else if (Position == 7)
-                        {
-                            pen.Width = 2.5f;
-                            pen.StartCap = pen.EndCap = LineCap.Round;
-                            pen.Color = Draw.C(0x0a988a);
-                            g.DrawArc(pen, x + 10, 25, 17, 17, 140, 235);
-                            pen.Color = Draw.C(0x6089bd);
-                            g.DrawArc(pen, x + 33, 25, 17, 17, 140, 180);
-                        }
-                        else if (Position == 3)
-                            Draw.Box(g, pen.Color, x, 23, 5, 19);
-                        else
-                            Draw.Box(g, Checked ? Draw.C(0x09877b) : Draw.C(0x6089bd), x + 12,
-                                Position == 0 ? 15 : Position == 1 ? 29 : 43, 36, 7, 3);
-                        if (Checked)
-                        {
-                            Draw.Box(g, Draw.C(0x0a9082), w - 25, 9, 16, 16, 8);
-                            pen.Width = 1.5f;
-                            pen.Color = Color.White;
-                            g.DrawLines(pen, new[] { new PointF(w - 21, 17), new PointF(w - 18, 20), new PointF(w - 13, 14) });
-                        }
-                    }
                 }
                 g.ResetTransform();
                 if (Focused && ShowFocusCues)
@@ -575,24 +570,30 @@ namespace Noun
                 if (Text.Length == 0)
                 {
                     if (hover) Draw.Box(g, Draw.C(0xd93d48), 0, 0, w, 34, 9);
-                    using (var pen = new Pen(hover ? Color.White : Draw.C(0x486477), 1.5f))
+                    FineArt.Paint(g, new RectangleF(10,10,14,14), new { close = hover }, layer =>
                     {
-                        g.DrawLine(pen, 12, 12, 22, 22);
-                        g.DrawLine(pen, 12, 22, 22, 12);
-                    }
+                        using (var pen = new Pen(hover ? Color.White : Draw.C(0x486477), 1.5f))
+                        {
+                            layer.DrawLine(pen, 12, 12, 22, 22);
+                            layer.DrawLine(pen, 12, 22, 22, 12);
+                        }
+                    });
                 }
                 else if (TextAlign == ContentAlignment.MiddleLeft)
                 {
                     if (hover) Draw.Box(g, Draw.C(0xdff3ef), 0, 0, w, 34, 9);
                     if (Text[0] != '‹')
-                    using (var pen = new Pen(ForeColor, 1.4f))
+                    FineArt.Paint(g, new RectangleF(2,8,18,19), new { ForeColor }, layer =>
                     {
-                        g.DrawEllipse(pen, 4, 10, 13, 5);
-                        g.DrawLine(pen, 4, 12, 4, 22);
-                        g.DrawLine(pen, 17, 12, 17, 22);
-                        g.DrawArc(pen, 4, 15, 13, 5, 0, 180);
-                        g.DrawArc(pen, 4, 19, 13, 5, 0, 180);
-                    }
+                        using (var pen = new Pen(ForeColor, 1.4f))
+                        {
+                            layer.DrawEllipse(pen, 4, 10, 13, 5);
+                            layer.DrawLine(pen, 4, 12, 4, 22);
+                            layer.DrawLine(pen, 17, 12, 17, 22);
+                            layer.DrawArc(pen, 4, 15, 13, 5, 0, 180);
+                            layer.DrawArc(pen, 4, 19, 13, 5, 0, 180);
+                        }
+                    });
                     UiText(g, Text, Text[0] == '‹' ? 4 : 23, 0, w - 24, 34, 13, ForeColor, true);
                 }
                 else

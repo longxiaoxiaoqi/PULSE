@@ -8,6 +8,14 @@ namespace Noun
 {
     internal sealed partial class Host
     {
+        internal static void CheckCorners(Form dialog)
+        {
+            var edge = dialog.OwnedForms.OfType<OverlayWindow>().Single();
+            if (!edge.Visible || edge.Bounds != dialog.Bounds || Win.IsTopmost(edge.Handle) ||
+                (GetWindowLong(edge.Handle, -20) & 0x08000020) != 0x08000020)
+                throw new InvalidDataException("Dialog corners must follow the owner without input or topmost status");
+        }
+
         internal void CheckLiveSettings()
         {
             using (var check = new Timer { Interval = 100 })
@@ -19,6 +27,7 @@ namespace Noun
                     var dialog = Application.OpenForms.OfType<Settings>().Single();
                     if ((GetWindowLong(dialog.Handle, -20) & 0x02000000) == 0)
                         throw new InvalidDataException("Settings must composite child controls on first paint");
+                    CheckCorners(dialog);
                     var page = dialog.Controls.OfType<Panel>().Single(x => x.Visible);
                     var groups = page.Controls.OfType<Panel>().OrderBy(g => g.Top).ToArray();
                     var cards = groups[0].Controls.OfType<RadioButton>().ToArray();
@@ -283,14 +292,32 @@ namespace Noun
                             if (!Above(dashboard, other) || Win.IsTopmost(dashboard.Handle))
                                 throw new InvalidDataException("Dashboard should return to the front once");
                         }
+                        Host.CheckCorners(dashboard);
+                        dashboard.Left += 3;
+                        Host.CheckCorners(dashboard);
                         dashboard.WindowState = FormWindowState.Minimized;
                         form.Details();
                         if (dashboard.WindowState != FormWindowState.Normal || Win.IsTopmost(dashboard.Handle))
                             throw new InvalidDataException("Dashboard should restore as a normal window");
+                        Host.CheckCorners(dashboard);
                     }
                     if (i == 3)
                     {
                         Application.OpenForms.OfType<Dashboard>().Single().Close();
+                        foreach (int period in new[] { 0, 2, 1 })
+                        {
+                            form.Details();
+                            var current = Application.OpenForms.OfType<Dashboard>().Single();
+                            current.SelectPeriod(period);
+                            current.Close();
+                            form.Details();
+                            var reopened = Application.OpenForms.OfType<Dashboard>().Single();
+                            var savedPrefs = Json.Load<Preferences>(Preferences.FileName);
+                            using (var restored = new Dashboard(new Engine(savedPrefs, true)))
+                                if (reopened.SelectedPeriod != period || restored.SelectedPeriod != period)
+                                    throw new InvalidDataException("Dashboard period not restored");
+                            reopened.Close();
+                        }
                         if (args.Length == 0)
                         {
                             anchor = form.Bounds;

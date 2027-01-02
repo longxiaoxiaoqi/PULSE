@@ -104,6 +104,42 @@ namespace Noun
             foreach (var row in reader.Poll())
                 e.Accept(row, true);
             Require(e.Total == 1100 && reader.Poll().Count == 0, "no duplicate usage");
+            var stamp = Json.Local(n - 1).Date;
+            var usageDay = e.CacheBetween(stamp, stamp);
+            Require(usageDay.Input == 1000 && usageDay.Hits == 500 && e.LastCache.Fraction == .5, "deduplicated cache input");
+            var checkCache = new Engine(p, true);
+            checkCache.Accept(new PointData { At=n, Tokens=100, Input=100, Cached=0 }, false);
+            checkCache.Accept(new PointData { At=n-86400, Tokens=900, Input=900, Cached=900 }, false);
+            var from = Json.Local(n-86400).Date;
+            var to = Json.Local(n).Date;
+            Require(checkCache.LastCache.Input == 100 && checkCache.LastCache.Fraction == 0, "late history preserves actual zero");
+            Require(checkCache.CacheBetween(from,to).Fraction == .9, "weighted cache across days");
+            checkCache.Accept(new PointData { At=n, Tokens=80, Input=80 }, true);
+            Require(checkCache.LastCache.Input == 0 && checkCache.CacheBetween(from,to).Partial, "missing cache is unknown");
+            checkCache.Accept(new PointData { At=n, Tokens=80, Input=80, Cached=81 }, true);
+            Require(checkCache.CacheBetween(from,to).Input == 1000, "invalid cache excluded");
+            var jobs = new Engine(new Preferences(), true);
+            jobs.Accept(new PointData { At=n, Task="a", Tokens=900, Input=900, Cached=900, USD=.1 }, true);
+            jobs.Accept(new PointData { At=n, Task="b", Tokens=500, Input=500 }, true);
+            jobs.Accept(new PointData { At=n, Task="a", Tokens=100, Input=100, Cached=0 }, true);
+            jobs.Accept(new PointData { At=n, Task="a", Finish=true }, true);
+            using (var receipt = new Painter(jobs))
+            {
+                Require(jobs.LastTaskCache.Fraction == .9 && jobs.LastCache.Fraction == 0, "task cache weighted separately from latest");
+                Require(receipt.TaskReceipt(n).Contains(jobs.LastTaskCache.Rate) && receipt.TaskReceipt(n).Contains("−"), "price and task hit together");
+                Require(receipt.TaskReceipt(n+3) != null && receipt.TaskReceipt(n+4) == null, "task toast duration");
+                jobs.P.NoToast = true;
+                Require(receipt.TaskReceipt(n) == null, "suppress task toast");
+                jobs.P.NoToast = false;
+                jobs.Accept(new PointData { At=n, Task="b", Finish=true }, true);
+                Require(jobs.LastTaskCache.Partial && !receipt.TaskReceipt(n).Contains("%"), "no stale hit on incomplete task");
+                jobs.Accept(new PointData { At=n, Task="b", Tokens=10, Input=10, Cached=0, Unknown=true }, true);
+                jobs.Accept(new PointData { At=n, Task="b", Finish=true }, true);
+                Require(receipt.TaskReceipt(n).Contains("%") && !receipt.TaskReceipt(n).Contains("−"), "zero hit even without price");
+                jobs.Accept(new PointData { At=n, Task="c", Tokens=10, Input=10, Cached=8, USD=.2 }, true);
+                jobs.Accept(new PointData { At=n, Task="c", Finish=true, Aborted=true }, true);
+                Require(!receipt.TaskReceipt(n).Contains("%"), "aborted task keeps cost only");
+            }
             Require(!e.Active && e.TaskSize == 1100, "turn completion");
             Require(Math.Abs(e.LastTask - .0574) < .0001, "cached subset pricing");
             Require(e.Money(n) == 65 && e.Data.Week.Left == 48, "quota windows");
@@ -824,6 +860,9 @@ namespace Noun
         static void TodayTotals()
         {
             var p = new Preferences { AccountDays = true };
+            Require(p.DashboardPeriod == 1, "default dashboard week");
+            using (var invalid = new Dashboard(new Engine(new Preferences { DashboardPeriod = 7 }, true)))
+                Require(invalid.SelectedPeriod == 1, "invalid dashboard period falls back to week");
             var e = new Engine(p, true);
             var today = new DateTime(2026, 12, 29);
             var yesterday = today.AddDays(-1);
@@ -890,11 +929,11 @@ namespace Noun
             for (int i = 0; i < 125; i++) e.CloudDays[today.AddDays(-i)] = 9000;
             using (var d = new Dashboard(e))
             {
-                d.ClientSize = new Size(732, 622);
+                d.ClientSize = new Size(732, Dashboard.LogicalHeight);
                 Bitmap RenderTab(int period)
                 {
                     d.SelectPeriod(period);
-                    var bmp = new Bitmap(732, 622);
+                    var bmp = new Bitmap(732, Dashboard.LogicalHeight);
                     d.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
                     return bmp;
                 }
@@ -991,12 +1030,12 @@ namespace Noun
                         settings.AcceptButton == null && buttons.Length == 2 && settings.CancelButton != null, "footer controls fit");
                     Require(settings.Controls.OfType<Panel>().All(page => page.Controls.Cast<Control>().All(c =>
                         page.ClientRectangle.Contains(c.Bounds))), "display change preserves settings rows");
-                    Require(d.Width == DisplayLayout.Dialog(new Size(732, 622), area, dpi).Width &&
-                        Math.Abs(d.Height - d.Width * 622d / 732) < 1, "dashboard retains proportions " + size + " DPI " + dpi + " actual " + d.Bounds + " expected " + DisplayLayout.Dialog(new Size(732, 622), area, dpi));
+                    Require(d.Width == DisplayLayout.Dialog(new Size(732, Dashboard.LogicalHeight), area, dpi).Width &&
+                        Math.Abs(d.Height - d.Width * (double)Dashboard.LogicalHeight / 732) < 1, "dashboard retains proportions " + size + " DPI " + dpi + " actual " + d.Bounds + " expected " + DisplayLayout.Dialog(new Size(732, Dashboard.LogicalHeight), area, dpi));
                     if (dpi == 1)
                         Require(d.Width == 732 && settings.Width == 512, "no accumulated scaling error");
-                    float scale = DisplayLayout.Fit(new Size(368, 151), area.Size, dpi);
-                    foreach (var logical in new[] { new Size(210, 7), new Size(292, 24), new Size(368, 151), new Size(58, 58) })
+                    float scale = DisplayLayout.Fit(new Size(368, Painter.DetailHeight), area.Size, dpi);
+                    foreach (var logical in new[] { new Size(210, 7), new Size(292, 24), new Size(368, Painter.DetailHeight), new Size(58, 58) })
                     {
                         painter.Width = logical.Width;
                         painter.BaseHeight = painter.Height = logical.Height;
@@ -1270,7 +1309,10 @@ namespace Noun
                 End = n + 300000
             };
             for (int i = 0; i < 364; i++)
-                e.Hours[DateTime.Today.AddDays(-i)] = (long)(272000 * Math.Pow(Math.Abs(Math.Sin(i * 3.66 + 1)), 3));
+                {
+                long amount = (long)(272000 * Math.Pow(Math.Abs(Math.Sin(i * 3.66 + 1)), 3));
+                e.Accept(new PointData { At=n-i*86400L, Tokens=amount, Input=amount*9/10, Cached=amount*(82-i%9)/100 }, false);
+            }
             for (int i = 1; i <= 36; i++)
                 e.Data.Closed[(n - i * 18000).ToString()] = new[]
                 {
@@ -1305,7 +1347,13 @@ namespace Noun
             }
 
             var sample = new Engine(p, true) { Ready = true };
-            sample.Accept(new PointData { At = n, Task = "sample", Model = "gpt-6.3-astra", Tokens = 31840000, USD = 162.26 / p.Fx }, false);
+            sample.Accept(new PointData { At = n, Task = "sample", Model = "gpt-6.3-astra", Tokens = 31840000, Input = 30000000, Cached = 28920000, USD = 162.26 / p.Fx }, false);
+            var toast = new Engine(p, true);
+            toast.Accept(new PointData { At=Json.Now, Task="receipt", Tokens=1100, Input=1000, Cached=964, USD=.82/p.Fx }, true);
+            toast.Accept(new PointData { At=Json.Now, Task="receipt", Finish=true }, true);
+            using (var painter = new Painter(toast) { Width=292, Height=24, Level=.68 })
+            using (var image = painter.Frame(2))
+                image.Save(Path.Combine(dir, "receipt.png"), ImageFormat.Png);
             sample.Data.Samples.Add(75.99 / (.63 * p.Fx));
             sample.Data.Five = new Window { Seen = n, Used = 37, End = n + 6591 };
             sample.Data.Week = new Window { Seen = n, Used = 21, End = n + 574200 };
@@ -1318,7 +1366,7 @@ namespace Noun
                     foreach (float scale in new[] { 1f, 1.25f, 1.5f })
                     using (var snap = details.Frame(scale))
                     {
-                        Require(snap.Width == 368 * scale && snap.Height == Math.Round(151 * scale), "hover dimensions");
+                        Require(snap.Width == 368 * scale && snap.Height == Math.Round(Painter.DetailHeight * scale), "hover dimensions");
                         snap.Save(Path.Combine(dir, "detail-" + (english ? "en-" : "zh-") + (int)(100 * scale) + ".png"));
                     }
                 }
@@ -1342,7 +1390,7 @@ namespace Noun
                             d.BarAt(160, 180) == -1 && d.BarAt(350, 456) == -1, "plot excludes cards and heatmap");
                         foreach (float scale in new[] { 1f, 1.25f, 1.5f })
                         {
-                            d.ClientSize = new Size((int)(732 * scale), (int)(622 * scale));
+                            d.ClientSize = new Size((int)(732 * scale), (int)(Dashboard.LogicalHeight * scale));
                             using (var b = new Bitmap(d.Width, d.Height))
                             {
                                 d.DrawToBitmap(b, new Rectangle(Point.Empty, d.Size));
@@ -1366,6 +1414,36 @@ namespace Noun
                 1.5f
             })
             {
+                using (var edge = new Bitmap(161, 139, PixelFormat.Format32bppPArgb))
+                using (var mask = FineArt.Corners(edge, 20 * scale))
+                {
+                    int partial = 0;
+                    for (int y = 0; y < 30; y++)
+                    for (int x = 0; x < 30; x++)
+                    {
+                        int alpha = edge.GetPixel(x,y).A;
+                        if (alpha == 0) continue;
+                        if (alpha == 255 || mask.IsVisible(x,y) || edge.GetPixel(160-x,138-y).A != alpha)
+                            throw new InvalidDataException("Overlapping or asymmetric dialog edge");
+                        partial++;
+                    }
+                    Require(partial > 10 && !mask.IsVisible(0,0) && mask.IsVisible(80,0), "dialog corners " + scale);
+                }
+                using (var target = new Bitmap(96, 96))
+                using (var graphics = Graphics.FromImage(target))
+                {
+                    int paints = 0;
+                    graphics.ScaleTransform(scale,scale);
+                    Action<Graphics> fill = layer => { paints++; layer.FillRectangle(Brushes.Red, 8, 8, 16, 16); };
+                    for (int i = 0; i < 2; i++)
+                        FineArt.Paint(graphics, new RectangleF(8,8,16,16), "test", fill);
+                    int start = (int)(8*scale);
+                    Require(paints == 1 && target.GetPixel(start,start).A == 255 &&
+                        target.GetPixel(start-1,start).A == 0, "cached tile preserves pixel boundaries " + scale);
+                    graphics.TranslateTransform(30,0);
+                    Draw.Box(graphics, Color.Blue, 8,8,16,16,3);
+                    Require(target.GetPixel((int)(46*scale),(int)(16*scale)).B == 255, "translated box " + scale);
+                }
                 foreach (int mode in Enumerable.Range(0, 8))
                 {
                     p.Style = mode;

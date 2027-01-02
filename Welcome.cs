@@ -309,13 +309,16 @@ namespace Noun
 
         void QuotaBar(Graphics g)
         {
-            using (var shape=Shape(1,1,621,60,20,true))
-            using (var brush=new LinearGradientBrush(new Point(0,0),new Point(620,0),C(0xc3eae8),C(0xe4eff2)))
-            using (var pen=new Pen(Color.White,2))
+            FineArt.Paint(g, new RectangleF(0,0,623,62), "welcome bar", layer =>
             {
-                g.FillPath(brush,shape);
-                g.DrawPath(pen,shape);
-            }
+                using (var shape=Shape(1,1,621,60,20,true))
+                using (var brush=new LinearGradientBrush(new Point(0,0),new Point(620,0),C(0xc3eae8),C(0xe4eff2)))
+                using (var pen=new Pen(Color.White,2))
+                {
+                    layer.FillPath(brush,shape);
+                    layer.DrawPath(pen,shape);
+                }
+            });
             Draw.Text(g,TextOf("≈¥140.00","≈$20.00"),16,0,180,57,30,C(0x12333f),true,1);
             Draw.Text(g,"3d 12h",190,0,140,57,28,C(0x38545f),false,1);
             Box(g,C(0x94b3bb),340,14,2,30);

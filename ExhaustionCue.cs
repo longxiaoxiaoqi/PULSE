@@ -172,14 +172,14 @@ namespace Noun
             StartPosition = FormStartPosition.Manual;
         }
 
-        internal bool PresentOverlay(Form owner, Bitmap image, Point origin)
+        internal bool PresentOverlay(Form owner, Bitmap image, Point origin, bool topmost = true)
         {
             if (!Visible) Bounds = new Rectangle(origin, image.Size);
             if (!Win.Present(Handle, image, origin)) return false;
             if (!Visible)
             {
                 Show(owner);
-                Win.RaiseWidget(Handle);
+                if (topmost) Win.RaiseWidget(Handle);
             }
             return true;
         }

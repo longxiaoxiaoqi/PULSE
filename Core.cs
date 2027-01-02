@@ -54,6 +54,7 @@ namespace Noun
         public bool AccountDays, English, NoShrink, ShowFull, NoWarn, NoBreath, NoLoss, NoToast, NoParticles, NoWater, NoRoll, NoPulse, Beam, ECG, DisableRpc, HideCost, NoGlint, NoPredict, NoGrow;
         public int Height = 24, Style, Theme, Power = 1, Pricing, Layout, Align = 1;
         public bool TokenPrimary, HideTimeMarker;
+        public int DashboardPeriod = 1; // 0 Today, 1 Week, 2 Month
         public string CueMode;
         public string AnimationMode() => CueMode ?? CuePicker.RandomMode;
         public string Fields = "0,1,2,3", Monitor = "", Exe = "", Home = "";
@@ -120,6 +121,8 @@ namespace Noun
     internal class PointData
     {
         public long At, Tokens;
+        public long Input, Cached = -1;
+        public bool HasCache => Input > 0 && Cached >= 0 && Cached <= Input;
         public double USD;
         public double[] CostParts;
         public Window Short, Long;
@@ -128,7 +131,7 @@ namespace Noun
         public string AccountKey = "";
         public Dictionary<DateTime, long> Days;
         public string Model, Task;
-        public bool Unknown, Start, Finish;
+        public bool Unknown, Start, Finish, Aborted;
         public void Quota(Map q, bool api)
         {
             if (q == null)
@@ -215,13 +218,45 @@ namespace Noun
         }
     }
 
+    internal struct CacheUsage
+    {
+        public long Input, Hits;
+        public bool Partial;
+        public void Add(PointData row)
+        {
+            if (!row.HasCache) { Partial = true; return; }
+            Input += row.Input;
+            Hits += row.Cached;
+        }
+
+        public double Fraction => Input > 0 ? (double)Hits / Input : 0;
+        public string Rate => Input > 0 ? (Fraction * 100).ToString("0.0") + "%" : "—";
+    }
+
     internal class Engine
     {
+        readonly Dictionary<DateTime, CacheUsage> cacheDays = new Dictionary<DateTime, CacheUsage>();
+        long lastCacheAt;
+        public CacheUsage LastCache { get; private set; }
+        public CacheUsage LastTaskCache { get; private set; }
+        public CacheUsage CacheBetween(DateTime first, DateTime last)
+        {
+            var sum = new CacheUsage();
+            for (var d = first.Date; d <= last.Date; d = d.AddDays(1))
+                if (cacheDays.TryGetValue(d, out var day))
+                {
+                    sum.Input += day.Input;
+                    sum.Hits += day.Hits;
+                    sum.Partial |= day.Partial;
+                }
+            return sum;
+        }
         public readonly Preferences P;
         public State Data;
         public Dictionary<DateTime, long> CloudDays = new Dictionary<DateTime, long>();
         public Dictionary<DateTime, long> Hours = new Dictionary<DateTime, long>();
-        public Dictionary<string, (long at, long count, double cost, bool unknown)> Tasks = new Dictionary<string, (long, long, double, bool)>();
+        readonly Dictionary<string, (long at, long count, double cost, bool unknown, CacheUsage cache)> Tasks =
+            new Dictionary<string, (long, long, double, bool, CacheUsage)>();
         public string Model = "", RpcStatus = "", Stored = "", Note = "";
         public double LastTask = -1, LatestCost;
         public long TaskSize, LastToken, LastFinish, LastReset, LastSync, LastEvent;
@@ -516,12 +551,21 @@ namespace Noun
             }
             var old = s.MainWindow();
             if (e.Start && e.Task != null)
-                Tasks[e.Task] = (at, 0, 0, false);
+                Tasks[e.Task] = (at, 0, 0, false, default);
             if (e.Tokens > 0)
             {
                 if (e.Unknown)
                     UnknownCount++;
                 var dt = Json.Local(at);
+                // Local usage follows the same deduplicated stream as Hours, independent of RPC.
+                cacheDays.TryGetValue(dt.Date, out var cache);
+                cache.Add(e);
+                cacheDays[dt.Date] = cache;
+                if (at >= lastCacheAt)
+                {
+                    lastCacheAt = at;
+                    LastCache = e.HasCache ? new CacheUsage { Input = e.Input, Hits = e.Cached } : default;
+                }
                 dailyUsd.TryGetValue(dt.Date, out double spent);
                 dailyUsd[dt.Date] = e.Unknown ? double.NaN : spent + e.USD;
                 var key = dt.Date.AddHours(dt.Hour);
@@ -531,7 +575,8 @@ namespace Noun
                 if (e.Task != null)
                 {
                     Tasks.TryGetValue(e.Task, out var task);
-                    Tasks[e.Task] = (at, task.count + e.Tokens, task.cost + e.USD, task.unknown || e.Unknown);
+                    task.cache.Add(e);
+                    Tasks[e.Task] = (at, task.count + e.Tokens, task.cost + e.USD, task.unknown || e.Unknown, task.cache);
                     if (at >= LastToken)
                         TaskSize = task.count + e.Tokens;
                 }
@@ -571,6 +616,7 @@ namespace Noun
                 if (live && at >= Json.Now - 15 && fin.count > 0)
                 {
                     LastTask = fin.unknown ? -1 : fin.cost * P.Fx;
+                    LastTaskCache = e.Aborted ? default : fin.cache;
                     LastFinish = at;
                 }
             }

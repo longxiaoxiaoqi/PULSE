@@ -342,12 +342,15 @@ namespace Noun
         {
             if (p.HideTimeMarker || time < 0 || opacity <= 0) return;
             float x = start + length * (float)time;
-            using (var rim = new SolidBrush(C(0xffffff, (int)(250 * opacity))))
-            using (var dot = new SolidBrush(C(0x163645, (int)(255 * opacity))))
+            FineArt.Paint(g, new RectangleF(x-3,y-3,6,6), new { opacity }, layer =>
             {
-                g.FillEllipse(rim, x - 2.55f, y - 2.55f, 5.1f, 5.1f);
-                g.FillEllipse(dot, x - 1.65f, y - 1.65f, 3.3f, 3.3f);
-            }
+                using (var rim = new SolidBrush(C(0xffffff, (int)(250 * opacity))))
+                using (var dot = new SolidBrush(C(0x163645, (int)(255 * opacity))))
+                {
+                    layer.FillEllipse(rim, x - 2.55f, y - 2.55f, 5.1f, 5.1f);
+                    layer.FillEllipse(dot, x - 1.65f, y - 1.65f, 3.3f, 3.3f);
+                }
+            });
         }
 
         void Strip(Graphics g, float w, float h)
@@ -550,12 +553,23 @@ namespace Noun
             g.Restore(state);
         }
 
+        internal string TaskReceipt(long now)
+        {
+            if (p.NoToast || e.LastFinish <= 0 || now < e.LastFinish || now - e.LastFinish >= 4) return null;
+            string cost = e.LastTask >= 0 ? T("本次估算  ", "Task  ") + Money(p, e.LastTask, "−") : null;
+            var cache = e.LastTaskCache;
+            if (cache.Partial || cache.Input == 0) return cost;
+            string hit = T("命中 ", "Cache hit ") + cache.Rate;
+            return cost == null ? T("本次任务  ", "Task  ") + hit : cost + "   ·   " + hit;
+        }
+
         void Compact(Graphics g, float w, float h)
         {
-            bool receipt = !p.NoToast && e.LastTask >= 0 && Now - e.LastFinish < 4;
-            if (receipt || !p.NoLoss && e.LastReset > 0 && Now - e.LastReset < 4)
+            string receipt = TaskReceipt(Now);
+            if (receipt != null || !p.NoLoss && e.LastReset > 0 && Now - e.LastReset < 4)
             {
-                Text(g, receipt ? T("本次估算  ", "Task  ") + Money(p, e.LastTask, "−") : e.Data.WeeklyOnly ? T("周额度已重置", "Weekly reset") : T("5 小时额度已重置", "5h reset"), 6, 0, w - 12, h - 2, 12, Ink, true, 1);
+                string reset = e.Data.WeeklyOnly ? T("周额度已重置", "Weekly reset") : T("5 小时额度已重置", "5h reset");
+                Text(g, receipt ?? reset, 6, 0, w - 12, h - 2, 12, Ink, true, 1);
                 return;
             }
 
@@ -610,15 +624,19 @@ namespace Noun
 
         void Ring(Graphics g, float x, float y, float d, Window s, float r)
         {
-            using (var back = new Pen(Color.FromArgb(43, Ink), r))
-                g.DrawEllipse(back, x, y, d, d);
-            if (s.Valid(Now) && Fill(s) > 0)
-                using (var pen = new Pen(Ink, r)
-                {
-                    StartCap = LineCap.Round,
-                    EndCap = LineCap.Round
-                })
-                    g.DrawArc(pen, x, y, d, d, -90, Fill(s) * 360);
+            float amount = s.Valid(Now) ? Fill(s) : 0;
+            FineArt.Paint(g, new RectangleF(x-r,y-r,d+2*r,d+2*r), new { Ink, r, amount }, layer =>
+            {
+                using (var back = new Pen(Color.FromArgb(43, Ink), r))
+                    layer.DrawEllipse(back, x, y, d, d);
+                if (amount > 0)
+                    using (var pen = new Pen(Ink, r)
+                    {
+                        StartCap = LineCap.Round,
+                        EndCap = LineCap.Round
+                    })
+                        layer.DrawArc(pen, x, y, d, d, -90, amount * 360);
+            });
         }
 
         void Gauges(Graphics g, float w, float h)
@@ -641,14 +659,17 @@ namespace Noun
                     float length = w - 86;
                     Text(g, label, 7, y - 9, 25, 18, 10, tone, true, 1);
                     Text(g, value, w - 52, y - 10, 43, 20, 11.5f, Ink, true, 2);
-                    Box(g, Color.FromArgb(35, tone), 35, y - 3, length, 6, 3);
-                    if (left > 0)
+                    FineArt.Paint(g, new RectangleF(35,y-3,length,6), new { tone, light, left }, layer =>
                     {
-                        float fill = length * left;
-                        using (var path = Shape(35, y - 3, fill, 6, Math.Min(3, fill / 2)))
-                        using (var brush = new LinearGradientBrush(new PointF(35, y), new PointF(35 + fill, y), tone, light))
-                            g.FillPath(brush, path);
-                    }
+                        FillBox(layer, Color.FromArgb(35, tone), 35, y - 3, length, 6, 3);
+                        if (left > 0)
+                        {
+                            float fill = length * left;
+                            using (var path = Shape(35, y - 3, fill, 6, Math.Min(3, fill / 2)))
+                            using (var brush = new LinearGradientBrush(new PointF(35, y), new PointF(35 + fill, y), tone, light))
+                                layer.FillPath(brush, path);
+                        }
+                    });
                     if (i == 0) Marker(g, TimeLeft(now), 35, length, y, 1);
                     continue;
                 }
@@ -660,18 +681,21 @@ namespace Noun
                 float stroke = dial ? 4 : i == 0 ? 3.6f : 2.5f;
                 float start = dial ? 135 : -90, sweep = dial ? 270 : 360;
                 var bounds = new RectangleF(x - radius, cy - radius, 2 * radius, 2 * radius);
-                using (var brush = new LinearGradientBrush(bounds, light, tone, 55f))
-                using (var pen = new Pen(Color.FromArgb(35, tone), stroke)
-                    { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                FineArt.Paint(g, RectangleF.Inflate(bounds,stroke,stroke), new { tone, light, left, stroke, start, valid = q.Valid(now) }, layer =>
                 {
-                    if (!q.Valid(now)) pen.DashStyle = DashStyle.Dot;
-                    g.DrawArc(pen, bounds, start, sweep);
-                    if (left > 0)
+                    using (var brush = new LinearGradientBrush(bounds, light, tone, 55f))
+                    using (var pen = new Pen(Color.FromArgb(35, tone), stroke)
+                        { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
-                        pen.Brush = brush;
-                        g.DrawArc(pen, bounds, start, sweep * left);
+                        if (!q.Valid(now)) pen.DashStyle = DashStyle.Dot;
+                        layer.DrawArc(pen, bounds, start, sweep);
+                        if (left > 0)
+                        {
+                            pen.Brush = brush;
+                            layer.DrawArc(pen, bounds, start, sweep * left);
+                        }
                     }
-                }
+                });
                 if (dial)
                 {
                     Text(g, value, x - 23, cy - 11, 46, 21, 12, Ink, true, 1);
@@ -732,19 +756,20 @@ namespace Noun
                 Text(g, Countdown(q, Now, true), w - 86, y, 71, 19, 11, Muted, false, 2);
             }
 
-            Text(g, Field(5) + " tokens", 15, 93, 164, 20, 12, Ink, true);
+            Text(g, Field(5), 15, 93, 99, 20, 12, Ink, true);
+            Text(g, T("最近命中 ", "Last hit ") + e.LastCache.Rate, 115, 93, 106, 20, 11, FiveColor, true, 1);
             bool active = e.Active;
-            string status = active ? Field(9) + " · " + Field(7) : Field(6);
+            string status = active ? Field(7) : Field(9);
             if (active)
             {
                 using (var font = new Font(p.English ? "Segoe UI" : "Microsoft YaHei UI", 11, GraphicsUnit.Pixel))
                 {
-                    float x = w - 15 - Math.Min(158, g.MeasureString(status, font).Width) - 8;
+                    float x = w - 15 - Math.Min(116, g.MeasureString(status, font).Width) - 8;
                     Box(g, C(0x19a98c, 22), x - 3, 97, 12, 12, 6);
                     Box(g, C(0x19a98c), x, 100, 6, 6);
                 }
             }
-            Text(g, status, w - 173, 93, 158, 20, 11, Ink, false, 2);
+            Text(g, status, w - 131, 93, 116, 20, 11, Ink, false, 2);
             Box(g, C(0xdce7eb), inset, 116, w - 2 * inset, 1);
             bool missing = e.Ready && !e.Data.MainWindow().Valid(Now);
             float column = p.English ? 100 : 87;

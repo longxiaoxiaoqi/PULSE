@@ -189,6 +189,7 @@ namespace Noun
             if (k == "task_complete" || k == "turn_aborted")
             {
                 e.Finish = true;
+                e.Aborted = k == "turn_aborted";
                 list.Add(e);
                 return;
             }
@@ -230,6 +231,9 @@ namespace Noun
                 }
                 return;
             }
+            e.Input = input;
+            if (long.TryParse(u.Str("cached_input_tokens"), out var cached))
+                e.Cached = cached;
             e.USD = ModelCost.Bill(e.Model, input, (long)u.Num("cached_input_tokens"), output, (long)u.Num("cache_write_input_tokens"), out e.Unknown, out e.CostParts);
             string rid = p.Str("response_id");
             if (modern)
@@ -252,6 +256,11 @@ namespace Noun
                     prior.Model = e.Model;
                     prior.USD = e.USD;
                     prior.CostParts = e.CostParts;
+                    if (e.HasCache)
+                    {
+                        prior.Input = e.Input;
+                        prior.Cached = e.Cached;
+                    }
                     prior.Unknown = e.Unknown;
                     return;
                 }

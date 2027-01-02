@@ -228,6 +228,13 @@ namespace Noun
         {
             if (w <= 0 || h <= 0)
                 return;
+            if (c.A == 0) return;
+            var bounds = new RectangleF(x,y,w,h);
+            FineArt.Paint(g, bounds, new { c, r }, layer => FillBox(layer,c,0,0,w,h,r), local: true);
+        }
+
+        internal static void FillBox(Graphics g, Color c, float x, float y, float w, float h, float r = 5)
+        {
             using (var b = new SolidBrush(c))
             using (var p = Shape(x, y, w, h, r))
                 g.FillPath(b, p);

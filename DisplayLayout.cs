@@ -47,6 +47,61 @@ namespace Noun
         Size logicalSize;
         bool applying, initialized, pending;
 
+        OverlayWindow edge;
+        Bitmap corners;
+
+        protected override void OnSizeChanged(EventArgs e)
+        {
+            base.OnSizeChanged(e);
+            SyncCorners();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            SyncCorners();
+        }
+
+        protected override void OnLocationChanged(EventArgs e)
+        {
+            base.OnLocationChanged(e);
+            if (edge != null && edge.Visible && WindowState == FormWindowState.Normal)
+                edge.Location = Location;
+        }
+
+        void SyncCorners()
+        {
+            if (Disposing || IsDisposed || logicalSize.IsEmpty || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            if (WindowState == FormWindowState.Minimized)
+            {
+                edge?.Hide();
+                return;
+            }
+            bool resize = corners == null || corners.Size != ClientSize;
+            if (resize)
+                Region = FineArt.Corners(Win.Surface(ref corners, ClientSize), 20f * ClientSize.Width / logicalSize.Width);
+            if (!Visible)
+            {
+                edge?.Hide();
+                return;
+            }
+            if (edge == null) edge = new OverlayWindow();
+            if (resize || !edge.Visible)
+                edge.PresentOverlay(this, corners, Location, false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                edge?.Dispose();
+                edge = null;
+                corners?.Dispose();
+                corners = null;
+            }
+            base.Dispose(disposing);
+        }
+
         protected DisplayForm()
         {
             AutoScaleMode = AutoScaleMode.None;
@@ -59,6 +114,7 @@ namespace Noun
             logicalSize = logical;
             var screen = Screen.FromPoint(Cursor.Position);
             ApplyDisplay(screen.WorkingArea, Win.Scale(screen));
+            SyncCorners();
             initialized = true;
             Load += (sender, args) => FitCurrentScreen();
         }
