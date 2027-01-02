@@ -9,11 +9,11 @@ PULSE · Windows 11 desktop widget for Codex quota, token activity and usage his
 
 <p align="center"><sub>首次启动 · 点击「开始使用」收起欢迎窗，悬停在额度条上查看详情。图中为示例数据。</sub></p>
 
-## Windows 11 x64 下载 · PULSE v1.4.0
+## Windows 11 x64 下载 · PULSE v1.5.0
 
-[便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.4.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.4.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.4.0/SHA256SUMS.txt)
+[便携版 PULSE.exe](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.5.0/PULSE.exe)　|　[安装版 PULSE-Setup.msi](https://github.com/longxiaoxiaoqi/PULSE/raw/main/downloads/v1.5.0/PULSE-Setup.msi)　|　[SHA-256 校验值](downloads/v1.5.0/SHA256SUMS.txt)
 
-[更新日志](CHANGELOG.md) · [上版 PULSE v1.3.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.3.0) · [历史版本 NOUN v1.0.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.0.0)
+[更新日志](CHANGELOG.md) · [上版 PULSE v1.4.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.4.0) · [历史版本 NOUN v1.0.0](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.0.0)
 
 升级前请从托盘退出旧版 PULSE 或 NOUN。使用过旧版 MSI 的用户请先卸载旧版本，再安装新版。个人设置和统计会保留。开启账户接口后，每个账号将独立校准，旧版账本不会自动归给当前账号。
 
@@ -35,11 +35,13 @@ PULSE · Windows 11 desktop widget for Codex quota, token activity and usage his
 | 操作 | 效果 |
 | --- | --- |
 | 悬停 / 移开 | 展开双额度、倒计时与任务详情 / 收回 |
-| 单击组件 | 将用量概览带到前台，切换窗口后可被遮挡。可查看今日、本周、本月柱状图和 52 周热图。悬停或按左右键查看柱状图数值，按 Esc 关闭 |
+| 单击组件 | 将用量概览带到前台，切换窗口后可被遮挡。可查看今日、本周、本月柱状图和 52 周热图。切换周期时自动保存选择，重启后恢复。悬停或按左右键查看柱状图数值，按 Esc 关闭 |
 | 右键组件或托盘 | 设置、手动刷新、重置位置、去看看作者（打开 GitHub 项目页）、退出 |
 | Ctrl + Alt + N 或单击托盘图标 | 显示或隐藏，快捷键冲突时用托盘 |
 | 拖动悬浮条、双环、流光或月弧 | 按显示器记录位置，连接多台显示器时可在设置中选屏 |
 | 方向键 / Esc | 在趋势图中移动选点 / 关闭仪表盘 |
+
+悬停时显示本机最近一次请求的缓存命中率。概览按所选周期汇总有效记录，用缓存输入总量除以输入总量。缺少有效数据时显示横线，只有部分记录可用时会标注。即使开启账户日汇总，命中率也只统计本机日志。默认悬浮条在任务结束后随费用提示显示本次命中率，任务中止或数据不完整时省略百分比。
 
 「开机自启动」默认关闭。打开后，PULSE 会在当前用户的启动文件夹中创建 PulseRun.lnk，下次登录 Windows 时启动。关闭后立即移除该快捷方式。移动便携版或改用安装版后，在新位置重新开启即可更新启动路径。若在 Windows 的启动应用中另行禁用，还需在系统中重新允许。
 

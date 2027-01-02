@@ -2,11 +2,11 @@
 
 > 新对话先读[根目录当前进度](PROJECT_STATUS.md)。以下按需查阅，旧状态、接手顺序和任务建议以根目录最新规则及用户指令为准。
 
-Windows 11 x64 · [公开仓库](https://github.com/longxiaoxiaoqi/PULSE) · [PULSE v1.4.0 发布页](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.4.0)
+Windows 11 x64 · [公开仓库](https://github.com/longxiaoxiaoqi/PULSE) · [PULSE v1.5.0 发布页](https://github.com/longxiaoxiaoqi/PULSE/releases/tag/v1.5.0)
 
 ## 1. 交接状态
 
-仓库构建版为 PULSE v1.4.0，下载文件位于 `downloads/v1.4.0/`。保留 v1.3.0 及更早版本的标签和下载件。各版本共用数据目录，新 MSI 不自动卸载旧版。
+仓库构建版为 PULSE v1.5.0，下载文件位于 `downloads/v1.5.0/`。保留 v1.4.0 及更早版本的标签和下载件。各版本共用数据目录，新 MSI 不自动卸载旧版。
 
 - **已完成**　托盘常驻、悬停详情、双额度和倒计时、Token 统计、人民币估值、重置统计、日周月图表、52 周热图、可选账户日汇总、中英文和多显示器设置。
 - **开发分支进度（2026-12-24）**　`fix/response-model-pricing` 已修复响应模型识别与计价，详见第 3 节。修复包含在 v1.1.0 中。v1.0.0 仍有此问题。
